@@ -23,8 +23,7 @@ export type ControlTab =
   | 'multi-actions'
   | 'remapping'
   | 'chords'
-  | 'system'
-  | 'kitsune-bar';
+  | 'system';
 
 export type SidebarControlTab = ControlTab;
 

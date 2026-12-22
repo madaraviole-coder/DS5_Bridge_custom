@@ -42,7 +42,6 @@ import type {
   VirtualCursorSettings,
   PcWakeSettings,
   ModsServerSettings,
-  KitsuneBarSettings
 } from '../shared/types';
 import type {
   WakeOnLanConfigurationInput,
@@ -985,74 +984,10 @@ export class WebBridgeAdapter extends WebBridgeTransport implements BridgeApi {
     return this.snapshot;
   }
 
-  async setKitsuneBarSettings(kitsuneBarSettings: KitsuneBarSettings): Promise<BridgeSnapshot> {
-    this.settings.kitsuneBarSettings = kitsuneBarSettings;
-    saveWebSettings(this.settings);
-    this.emitSnapshot();
-    return this.snapshot;
-  }
-
-  async toggleKitsuneBar(): Promise<boolean> {
-    return false;
-  }
-
-  async setInputSuppressed(_suppressed: boolean): Promise<boolean> {
-    return true;
-  }
-
-  onKitsuneNav(
-    _callback: (
-      nav:
-        | 'left'
-        | 'right'
-        | 'up'
-        | 'down'
-        | 'select'
-        | 'cancel'
-        | 'kb-l1'
-        | 'kb-r1'
-        | 'kb-l2'
-        | 'kb-r2'
-        | 'kb-square'
-        | 'kb-triangle'
-        | 'kb-gyro'
-    ) => void
-  ): () => void {
-    return () => {};
-  }
-
-  async typeVirtualKey(_key: string, _shift?: boolean): Promise<{ ok: boolean; message: string }> {
-    return { ok: false, message: 'Virtual key typing requires desktop companion.' };
-  }
-
-  async getSystemVolume(): Promise<number> {
-    return 50;
-  }
-
-  async setSystemVolume(percent: number): Promise<number> {
-    return Math.max(0, Math.min(100, Math.round(percent)));
-  }
-
-  async moveKitsuneBar(_direction: 'left' | 'right' | 'up' | 'down'): Promise<boolean> {
-    return false;
-  }
-
-  async resizeKitsuneBar(_width: number, _height: number): Promise<boolean> {
-    return false;
-  }
-
   async showMainWindow(): Promise<void> {}
 
   async triggerScreenshot(): Promise<{ ok: boolean; message: string }> {
     return { ok: false, message: 'Screenshot requires desktop companion.' };
-  }
-
-  async openScreenshotsFolder(): Promise<{ ok: boolean; message: string }> {
-    return { ok: false, message: 'Opening folders requires desktop companion.' };
-  }
-
-  async openOnScreenKeyboard(): Promise<{ ok: boolean; message: string }> {
-    return { ok: false, message: 'Opening OSK requires desktop companion.' };
   }
 
   async exportSettingsBackup(): Promise<{ ok: boolean; message: string }> {

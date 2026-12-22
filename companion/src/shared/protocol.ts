@@ -34,24 +34,6 @@ export const SHORTCUT_EVENT = {
   SLEEP_CONTROLLER: 0x03,
   MIC_MUTE_ON: 0x04,
   MIC_MUTE_OFF: 0x05,
-  PS_BUTTON: 0x06,
-  NAV_LEFT: 0x07,
-  NAV_RIGHT: 0x08,
-  NAV_UP: 0x09,
-  NAV_DOWN: 0x0a,
-  NAV_SELECT: 0x0b,
-  NAV_CANCEL: 0x0c,
-  OVERLAY_MOVE_LEFT: 0x0d,
-  OVERLAY_MOVE_RIGHT: 0x0e,
-  OVERLAY_MOVE_UP: 0x0f,
-  OVERLAY_MOVE_DOWN: 0x10,
-  NAV_KB_L1: 0x11,
-  NAV_KB_R1: 0x12,
-  NAV_KB_L2: 0x13,
-  NAV_KB_R2: 0x14,
-  NAV_KB_SQUARE: 0x15,
-  NAV_KB_GYRO: 0x16,
-  NAV_KB_TRIANGLE: 0x17,
   TOUCHPAD_GESTURE_BASE: 0x50
 } as const;
 
@@ -128,7 +110,6 @@ export const COMMAND_ID = {
   SET_EDGE_PROFILE_SWITCHING_BLOCKED: 0x45,
   SET_TOUCHPAD_ZONE_CONFIG: 0x46,
   SET_TURBO_CONFIG: 0x47,
-  SET_INPUT_SUPPRESSED: 0x48,
   BOOTLOADER_AUTH_ENROLL_BEGIN: 0x50,
   BOOTLOADER_AUTH_ENROLL_COMMIT: 0x51,
   BOOTLOADER_AUTH_CHALLENGE: 0x52,
@@ -385,8 +366,8 @@ export type ChordControllerSettingAction =
   | 'triggers-down'
   | 'triggers-up'
   | 'lighting-down'
-  | 'lighting-up'
-  | 'toggle-kitsune-bar';
+  | 'lighting-up';
+
 export interface ChordKeyboardFunction {
   id: ChordFunctionId;
   name: string;
@@ -592,7 +573,6 @@ export const CHORD_CONTROLLER_ACTION_CODE_MAP: Record<ChordControllerSettingActi
   'persona-ds4': 19,
   'persona-xbox': 20,
   'show-battery': 21,
-  'toggle-kitsune-bar': 22,
 };
 
 export const CHORD_MEDIA_ACTION_CODE_MAP: Record<ChordMediaAction, number> = {

@@ -41,7 +41,6 @@ import type {
   VirtualCursorSettings,
   PcWakeSettings,
   ModsServerSettings,
-  KitsuneBarSettings
 } from '../../shared/types';
 import type {
   WakeOnLanConfigurationInput,
@@ -736,85 +735,8 @@ export class MockBridgeApi implements BridgeApi {
     return this.getCurrentSnapshot();
   }
 
-  async setKitsuneBarSettings(kitsuneBarSettings: KitsuneBarSettings): Promise<BridgeSnapshot> {
-    this.recordCall('setKitsuneBarSettings', kitsuneBarSettings);
-    this.snapshot.settings.kitsuneBarSettings = kitsuneBarSettings;
-    return this.getCurrentSnapshot();
-  }
-
-  async toggleKitsuneBar(): Promise<boolean> {
-    this.recordCall('toggleKitsuneBar');
-    return true;
-  }
-
-  async setInputSuppressed(suppressed: boolean): Promise<boolean> {
-    this.recordCall('setInputSuppressed', suppressed);
-    return true;
-  }
-
-  onKitsuneNav(
-    _callback: (
-      nav:
-        | 'left'
-        | 'right'
-        | 'up'
-        | 'down'
-        | 'select'
-        | 'cancel'
-        | 'kb-l1'
-        | 'kb-r1'
-        | 'kb-l2'
-        | 'kb-r2'
-        | 'kb-square'
-        | 'kb-triangle'
-        | 'kb-gyro'
-    ) => void
-  ): () => void {
-    return () => {};
-  }
-
-  async typeVirtualKey(key: string, shift?: boolean): Promise<{ ok: boolean; message: string }> {
-    this.recordCall('typeVirtualKey', key, shift);
-    return { ok: true, message: 'ok' };
-  }
-
-  async getSystemVolume(): Promise<number> {
-    this.recordCall('getSystemVolume');
-    return 50;
-  }
-
-  async setSystemVolume(percent: number): Promise<number> {
-    this.recordCall('setSystemVolume', percent);
-    return Math.max(0, Math.min(100, Math.round(percent)));
-  }
-
-  async moveKitsuneBar(direction: 'left' | 'right' | 'up' | 'down'): Promise<boolean> {
-    this.recordCall('moveKitsuneBar', direction);
-    return true;
-  }
-
-  async resizeKitsuneBar(width: number, height: number): Promise<boolean> {
-    this.recordCall('resizeKitsuneBar', width, height);
-    return true;
-  }
-
   async showMainWindow(): Promise<void> {
     this.recordCall('showMainWindow');
-  }
-
-  async triggerScreenshot(): Promise<{ ok: boolean; message: string }> {
-    this.recordCall('triggerScreenshot');
-    return { ok: true, message: 'Screenshot triggered (mock)' };
-  }
-
-  async openScreenshotsFolder(): Promise<{ ok: boolean; message: string }> {
-    this.recordCall('openScreenshotsFolder');
-    return { ok: true, message: 'Screenshots folder opened (mock)' };
-  }
-
-  async openOnScreenKeyboard(): Promise<{ ok: boolean; message: string }> {
-    this.recordCall('openOnScreenKeyboard');
-    return { ok: true, message: 'OSK opened (mock)' };
   }
 
   async exportSettingsBackup(): Promise<{ ok: boolean; message: string }> {

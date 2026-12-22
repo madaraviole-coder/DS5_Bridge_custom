@@ -14,7 +14,6 @@ import {
   IconVolume,
   IconCrosshair,
   IconLayersSubtract,
-  IconLayoutNavbar
 } from '@tabler/icons-react';
 import remappingEdgeLayoutImage from '../../../../assets/controllers/dualsense-edge-remapping-layout.svg';
 import remappingLayoutImage from '../../../../assets/controllers/dualsense-remapping-layout.svg';
@@ -699,7 +698,6 @@ export const CONTROL_TAB_DEFINITIONS: Record<SidebarControlTab, ControlTabDefini
   remapping: { id: 'remapping', label: 'Button Remapping', Icon: IconDeviceGamepad3 },
   chords: { id: 'chords', label: 'Chords', Icon: IconReplace },
   system: { id: 'system', label: 'System', Icon: IconCpu },
-  'kitsune-bar': { id: 'kitsune-bar', label: 'Kitsune Bar', Icon: IconLayoutNavbar }
 };
 
 export const CONTROL_TAB_GROUPS: readonly ControlTabGroupDefinition[] = [

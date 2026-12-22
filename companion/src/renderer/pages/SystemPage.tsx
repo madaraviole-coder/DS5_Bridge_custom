@@ -19,7 +19,6 @@ import {
   IconServer,
   IconFileExport,
   IconFileImport,
-  IconLayoutNavbar
 } from '@tabler/icons-react';
 import playStationLogoUrl from '../../../../assets/brand/playstation-logo.svg';
 import type { BridgeSnapshot } from '../../shared/types';
@@ -576,20 +575,13 @@ export function SystemPage({
 
         <section className="feature-card">
           <div className="feature-card-title">
-            <span className="feature-icon"><IconLayoutNavbar size={20} /></span>
+            <span className="feature-icon"><IconFileExport size={20} /></span>
             <div className="title-copy">
-              <h3>In-Game Quick Bar & Backup</h3>
-              <p>Transparent floating toolbar & full profile export/import.</p>
+              <h3>Settings Backup</h3>
+              <p>Export or import your settings and profiles.</p>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="action-pill"
-              onClick={() => void window.bridge.toggleKitsuneBar()}
-            >
-              <IconLayoutNavbar size={15} /> Toggle Quick Bar
-            </button>
             <button
               type="button"
               className="action-pill"

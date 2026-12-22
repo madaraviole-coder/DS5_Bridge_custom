@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, powerMonitor, safeStorage, screen, shell } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, powerMonitor, safeStorage, screen, shell } from 'electron';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,7 +17,6 @@ import {
   nukePicoFlash as copyPicoFlashNuke
 } from './pico-firmware-updater';
 import { DEFAULT_SETTINGS, SettingsStore } from './settings-store';
-import { ControllerShortcutService } from './controller-shortcut-service';
 import { fitMainWindowToWorkArea, type MainWindowPresentation } from './main-window-sizing';
 import {
   TRAY_BATTERY_ICON_SCALE_FACTOR,
@@ -56,7 +55,6 @@ import type {
   VirtualCursorSettings,
   PcWakeSettings,
   ModsServerSettings,
-  KitsuneBarSettings,
   SettingsBackupPackage
 } from '../shared/types';
 import type { TouchpadGesture, TouchpadSettings } from '../shared/touchpad-gestures';
@@ -80,11 +78,9 @@ const ALLOW_PARALLEL_AUTOMATION_INSTANCE =
 // electron.exe, so they leave Windows integration alone.
 const WINDOWS_REGISTRATION_ENABLED = !ALLOW_PARALLEL_AUTOMATION_INSTANCE;
 let mainWindow: BrowserWindow | null = null;
-let kitsuneBarWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let trayDefaultIcon: Electron.NativeImage | null = null;
 let bridgeService: BridgeService | null = null;
-let controllerShortcutService: ControllerShortcutService | null = null;
 let settingsStore: SettingsStore | null = null;
 let modsApiServer: ModsApiServer | null = null;
 let isQuitting = false;
@@ -139,7 +135,7 @@ function createRuntimeIcon(): Electron.NativeImage {
 }
 
 function broadcastToWindows(channel: string, ...args: unknown[]): void {
-  for (const window of [mainWindow, kitsuneBarWindow]) {
+  for (const window of [mainWindow]) {
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
       window.webContents.send(channel, ...args);
     }
@@ -428,161 +424,6 @@ function createWindow(uiScalePercent: UiScalePercent): BrowserWindow {
     applyWindowScale(window, uiScalePercent, false);
   });
   return window;
-}
-
-function createKitsuneBarWindow(): BrowserWindow {
-  const display = screen.getPrimaryDisplay();
-  const barWidth = 780;
-  const barHeight = 64;
-  const x = Math.round(display.workArea.x + (display.workArea.width - barWidth) / 2);
-  const y = display.workArea.y + 24;
-
-  const window = new BrowserWindow({
-    width: barWidth,
-    height: barHeight,
-    x,
-    y,
-    show: false,
-    frame: false,
-    transparent: true,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    resizable: true,
-    movable: true,
-    maximizable: false,
-    fullscreenable: false,
-    focusable: true,
-    hasShadow: false,
-    backgroundColor: '#00000000',
-    webPreferences: {
-      preload: path.join(__dirname, '..', 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true
-    }
-  });
-
-  window.setAlwaysOnTop(true, 'screen-saver');
-
-  const rendererIndexPath = path.join(__dirname, '..', '..', 'renderer', 'index.html');
-  window.loadFile(rendererIndexPath, { hash: 'kitsune-bar' }).catch((err) => {
-    console.error('[KitsuneBar] Failed to load index.html:', err);
-  });
-
-  window.on('show', () => {
-    void bridgeService?.setInputSuppressed(true);
-  });
-  window.on('hide', () => {
-    void bridgeService?.setInputSuppressed(false);
-  });
-
-  window.on('close', (event) => {
-    if (!isQuitting) {
-      event.preventDefault();
-      window.hide();
-    }
-  });
-
-  return window;
-}
-
-function resizeKitsuneBar(width: number, height: number): boolean {
-  if (!kitsuneBarWindow || kitsuneBarWindow.isDestroyed()) return false;
-  const newWidth = Math.max(780, width || 780);
-  const newHeight = Math.max(64, height || 64);
-  const currentBounds = kitsuneBarWindow.getBounds();
-  // Keep the user's dragged/stick-moved position; only grow height downward.
-  kitsuneBarWindow.setBounds({
-    x: currentBounds.x,
-    y: currentBounds.y,
-    width: newWidth,
-    height: newHeight
-  });
-  return true;
-}
-
-const KITSUNE_MOVE_STEP_PX = 14;
-
-function moveKitsuneBar(direction: 'left' | 'right' | 'up' | 'down'): boolean {
-  if (!kitsuneBarWindow || kitsuneBarWindow.isDestroyed() || !kitsuneBarWindow.isVisible()) {
-    return false;
-  }
-  const bounds = kitsuneBarWindow.getBounds();
-  const display = screen.getDisplayMatching(bounds);
-  const area = display.workArea;
-  let nextX = bounds.x;
-  let nextY = bounds.y;
-  if (direction === 'left') nextX -= KITSUNE_MOVE_STEP_PX;
-  if (direction === 'right') nextX += KITSUNE_MOVE_STEP_PX;
-  if (direction === 'up') nextY -= KITSUNE_MOVE_STEP_PX;
-  if (direction === 'down') nextY += KITSUNE_MOVE_STEP_PX;
-  nextX = Math.max(area.x, Math.min(nextX, area.x + area.width - bounds.width));
-  nextY = Math.max(area.y, Math.min(nextY, area.y + area.height - Math.min(bounds.height, 64)));
-  kitsuneBarWindow.setBounds({
-    x: Math.round(nextX),
-    y: Math.round(nextY),
-    width: bounds.width,
-    height: bounds.height
-  });
-  return true;
-}
-
-let lastKitsuneToggleTime = 0;
-
-function toggleKitsuneBar(): boolean {
-  const now = Date.now();
-  const debounceWindow = settingsStore?.get().kitsuneBarSettings?.debounceMs ?? 350;
-  if (now - lastKitsuneToggleTime < debounceWindow) {
-    return kitsuneBarWindow?.isVisible() ?? false;
-  }
-  lastKitsuneToggleTime = now;
-
-  if (!kitsuneBarWindow || kitsuneBarWindow.isDestroyed()) {
-    kitsuneBarWindow = createKitsuneBarWindow();
-  }
-
-  if (kitsuneBarWindow.isVisible()) {
-    kitsuneBarWindow.hide();
-    resizeKitsuneBar(780, 64);
-    void bridgeService?.setInputSuppressed(false);
-    return false;
-  } else {
-    resizeKitsuneBar(780, 64);
-    kitsuneBarWindow.show();
-    kitsuneBarWindow.focus();
-    void bridgeService?.setInputSuppressed(true);
-    return true;
-  }
-}
-
-let registeredKitsuneBarShortcut: string | null = null;
-
-function syncKitsuneBarGlobalShortcut(): void {
-  const kbSettings = settingsStore?.get().kitsuneBarSettings;
-  const hotkey = kbSettings?.customHotkey || 'Control+Shift+K';
-  const shouldRegister = kbSettings?.enabled !== false && kbSettings?.toggleShortcut !== 'chord';
-
-  if (registeredKitsuneBarShortcut) {
-    try {
-      globalShortcut.unregister(registeredKitsuneBarShortcut);
-    } catch {
-      // ignore unregister errors
-    }
-    registeredKitsuneBarShortcut = null;
-  }
-
-  if (shouldRegister && hotkey) {
-    try {
-      const ok = globalShortcut.register(hotkey, () => {
-        toggleKitsuneBar();
-      });
-      if (ok) {
-        registeredKitsuneBarShortcut = hotkey;
-      }
-    } catch (err) {
-      console.error('[KitsuneBar] Failed to register global shortcut:', err);
-    }
-  }
 }
 
 // The close button hides to the tray unless the user chose to quit there.
@@ -1515,64 +1356,6 @@ function registerIpc(service: BridgeService): void {
     }
     return snap;
   });
-  ipcMain.handle('bridge:setKitsuneBarSettings', async (_event, kitsuneBarSettings: KitsuneBarSettings) => {
-    const snap = await service.setKitsuneBarSettings(kitsuneBarSettings);
-    syncKitsuneBarGlobalShortcut();
-    controllerShortcutService?.updateSettings(kitsuneBarSettings);
-    return snap;
-  });
-  ipcMain.handle('bridge:toggleKitsuneBar', () => toggleKitsuneBar());
-  ipcMain.handle('bridge:setInputSuppressed', async (_event, suppressed: boolean) => (
-    service.setInputSuppressed(suppressed)
-  ));
-  ipcMain.handle('bridge:typeVirtualKey', async (_event, key: string, shift?: boolean) => (
-    service.typeVirtualKey(key, Boolean(shift))
-  ));
-  ipcMain.handle('bridge:getSystemVolume', async () => service.getSystemVolume());
-  ipcMain.handle('bridge:setSystemVolume', async (_event, percent: number) => (
-    service.setSystemVolume(percent)
-  ));
-  ipcMain.handle('bridge:resizeKitsuneBar', (_event, width: number, height: number) => (
-    resizeKitsuneBar(width, height)
-  ));
-  ipcMain.handle('bridge:moveKitsuneBar', (_event, direction: 'left' | 'right' | 'up' | 'down') => (
-    moveKitsuneBar(direction)
-  ));
-  ipcMain.handle('bridge:triggerScreenshot', async () => {
-    try {
-      await shell.openExternal('ms-screenclip:');
-      return { ok: true, message: 'Opened Snipping Tool' };
-    } catch {
-      try {
-        spawn('powershell.exe', ['-NoProfile', '-Command', 'Start-Process ms-screenclip:'], { detached: true, stdio: 'ignore' });
-        return { ok: true, message: 'Triggered snipping tool' };
-      } catch (err) {
-        return { ok: false, message: err instanceof Error ? err.message : String(err) };
-      }
-    }
-  });
-  ipcMain.handle('bridge:openScreenshotsFolder', async () => {
-    try {
-      const picturesPath = app.getPath('pictures');
-      const screenshotsPath = path.join(picturesPath, 'Screenshots');
-      if (fs.existsSync(screenshotsPath)) {
-        await shell.openPath(screenshotsPath);
-      } else {
-        await shell.openPath(picturesPath);
-      }
-      return { ok: true, message: 'Screenshots folder opened' };
-    } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
-    }
-  });
-  ipcMain.handle('bridge:openOnScreenKeyboard', async () => {
-    try {
-      spawn('cmd.exe', ['/c', 'start', 'osk.exe'], { detached: true, stdio: 'ignore' });
-      return { ok: true, message: 'On-Screen Keyboard opened' };
-    } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
-    }
-  });
   ipcMain.handle('bridge:exportSettingsBackup', async () => {
     const snapshot = service.getSnapshot();
     const backup: SettingsBackupPackage = {
@@ -1711,51 +1494,6 @@ app.whenReady().then(async () => {
     }
   }
 
-  // Register global shortcut for Kitsune Bar
-  syncKitsuneBarGlobalShortcut();
-
-  const initialKbSettings = settingsStore.get().kitsuneBarSettings;
-  if (initialKbSettings?.enabled !== false) {
-    try {
-      kitsuneBarWindow = createKitsuneBarWindow();
-    } catch (err) {
-      console.error('[KitsuneBar] Failed to pre-warm window:', err);
-    }
-  }
-
-  controllerShortcutService = new ControllerShortcutService(initialKbSettings);
-  controllerShortcutService.on('ps-button', () => {
-    const kbSettings = settingsStore?.get().kitsuneBarSettings;
-    if (kbSettings?.enabled !== false && kbSettings?.toggleShortcut !== 'chord') {
-      toggleKitsuneBar();
-    }
-  });
-  controllerShortcutService.start();
-
-  bridgeService.on('ps-button', () => {
-    const kbSettings = settingsStore?.get().kitsuneBarSettings;
-    if (kbSettings?.enabled !== false && kbSettings?.toggleShortcut !== 'chord') {
-      toggleKitsuneBar();
-    }
-  });
-
-  bridgeService.on('toggle-kitsune-bar', () => {
-    const kbSettings = settingsStore?.get().kitsuneBarSettings;
-    if (kbSettings?.enabled !== false) {
-      toggleKitsuneBar();
-    }
-  });
-
-  bridgeService.on('kitsune-nav', (nav: string) => {
-    if (kitsuneBarWindow && !kitsuneBarWindow.isDestroyed() && kitsuneBarWindow.isVisible()) {
-      kitsuneBarWindow.webContents.send('kitsune:nav', nav);
-    }
-  });
-
-  bridgeService.on('kitsune-move', (direction: 'left' | 'right' | 'up' | 'down') => {
-    moveKitsuneBar(direction);
-  });
-
   bridgeService.on('snapshot', (snapshot) => {
     updateTrayPresentation(snapshot);
     // A hidden renderer would only re-render for nothing; 'show' catches it up.
@@ -1785,10 +1523,6 @@ app.on('before-quit', (event) => {
   }
   event.preventDefault();
   isQuitting = true;
-  globalShortcut.unregisterAll();
-  const ctrlService = controllerShortcutService;
-  controllerShortcutService = null;
-  ctrlService?.stop();
   const service = bridgeService;
   bridgeService = null;
   const mods = modsApiServer;

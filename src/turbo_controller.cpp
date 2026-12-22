@@ -29,6 +29,33 @@ bool s_is_release_phase = false;
 uint32_t s_phase_switch_us = 0;
 uint32_t s_rng_state = 0x8a5b3c1d;
 
+constexpr uint32_t kTurboLightbarIntervalUs = 350000;
+constexpr uint32_t kTurboLightbarRestoreMs = 450;
+bool s_turbo_lightbar_active = false;
+bool s_turbo_lightbar_cyan = false;
+uint32_t s_turbo_lightbar_next_us = 0;
+
+void update_turbo_lightbar(bool turbo_active, uint32_t now_us) {
+    if (!turbo_active || !bt_lightbar_restore_enabled()) {
+        s_turbo_lightbar_active = false;
+        return;
+    }
+
+    if (s_turbo_lightbar_active && static_cast<int32_t>(now_us - s_turbo_lightbar_next_us) < 0) {
+        return;
+    }
+
+    s_turbo_lightbar_cyan = s_turbo_lightbar_active && !s_turbo_lightbar_cyan;
+    s_turbo_lightbar_active = true;
+    s_turbo_lightbar_next_us = now_us + kTurboLightbarIntervalUs;
+
+    if (s_turbo_lightbar_cyan) {
+        bt_set_temporary_lightbar_color(0x00, 0xE5, 0xFF, 100, kTurboLightbarRestoreMs);
+    } else {
+        bt_set_temporary_lightbar_color(0xC0, 0x00, 0xFF, 100, kTurboLightbarRestoreMs);
+    }
+}
+
 uint32_t next_rng() {
     s_rng_state ^= s_rng_state << 13;
     s_rng_state ^= s_rng_state >> 17;
@@ -98,6 +125,7 @@ void turbo_controller_init() {
     s_last_home_press_us = 0;
     s_turbo_armed = false;
     s_turbo_armed_until_us = 0;
+    s_turbo_lightbar_active = false;
     s_is_release_phase = false;
     s_phase_switch_us = 0;
     s_rumble_state = RumbleFeedbackState::Idle;
@@ -172,6 +200,7 @@ void turbo_controller_process_report(uint8_t *report, uint16_t len, uint32_t now
     }
 
     const uint8_t candidate_pressed = get_candidate_mask(report);
+    const bool turbo_active = s_config.enabled && !s_turbo_armed && (candidate_pressed & s_config.mask) != 0;
 
     if (s_turbo_armed) {
         const uint8_t newly_pressed = candidate_pressed & ~s_prev_candidate_pressed;
@@ -203,6 +232,7 @@ void turbo_controller_process_report(uint8_t *report, uint16_t len, uint32_t now
     }
 
     s_prev_candidate_pressed = candidate_pressed;
+    update_turbo_lightbar(turbo_active, now_us);
 
     if (s_config.enabled && s_config.mask != 0 && !s_turbo_armed) {
         const uint8_t active_turbo_pressed = candidate_pressed & s_config.mask;

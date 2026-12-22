@@ -109,7 +109,6 @@ import type {
   VirtualCursorSettings,
   PcWakeSettings,
   ModsServerSettings,
-  KitsuneBarSettings
 } from '../shared/types';
 import { GameProfileMonitor, type ForegroundProcessEvent } from './game-profile-monitor';
 import {
@@ -145,7 +144,6 @@ import { WakeOnLanService, wakeOnLanAckError, type WakeOnLanBridgeSession } from
 import { WindowsWakeOnLanTargets, type WakeOnLanTargetsPort } from './wake-on-lan-targets';
 import { WakeOnLanReadinessService } from './wake-on-lan-readiness';
 import { KeyboardInputHelper, type KeyboardInputPort } from './keyboard-input-helper';
-import { getSystemVolumePercent, setSystemVolumePercent } from './system-volume';
 import type {
   WakeOnLanConfigurationInput,
   WakeOnLanMetadata,
@@ -749,24 +747,6 @@ function parseShortcutEvent(event: number): InputShortcutEvent | null {
     case SHORTCUT_EVENT.SLEEP_CONTROLLER:
     case SHORTCUT_EVENT.MIC_MUTE_ON:
     case SHORTCUT_EVENT.MIC_MUTE_OFF:
-    case SHORTCUT_EVENT.PS_BUTTON:
-    case SHORTCUT_EVENT.NAV_LEFT:
-    case SHORTCUT_EVENT.NAV_RIGHT:
-    case SHORTCUT_EVENT.NAV_UP:
-    case SHORTCUT_EVENT.NAV_DOWN:
-    case SHORTCUT_EVENT.NAV_SELECT:
-    case SHORTCUT_EVENT.NAV_CANCEL:
-    case SHORTCUT_EVENT.OVERLAY_MOVE_LEFT:
-    case SHORTCUT_EVENT.OVERLAY_MOVE_RIGHT:
-    case SHORTCUT_EVENT.OVERLAY_MOVE_UP:
-    case SHORTCUT_EVENT.OVERLAY_MOVE_DOWN:
-    case SHORTCUT_EVENT.NAV_KB_L1:
-    case SHORTCUT_EVENT.NAV_KB_R1:
-    case SHORTCUT_EVENT.NAV_KB_L2:
-    case SHORTCUT_EVENT.NAV_KB_R2:
-    case SHORTCUT_EVENT.NAV_KB_SQUARE:
-    case SHORTCUT_EVENT.NAV_KB_GYRO:
-    case SHORTCUT_EVENT.NAV_KB_TRIANGLE:
       return { kind: 'shortcut', event };
     default:
       return null;
@@ -860,81 +840,6 @@ const SHIFTED_DIGIT_SYMBOLS: Record<string, string> = {
   '(': '9',
   ')': '0'
 };
-
-/** Resolves a Kitsune Bar keyboard cell into Windows virtual-key codes (optional Shift). */
-export function virtualKeyCodesForTypeKey(key: string, shift = false): number[] | null {
-  const trimmed = key.trim();
-  if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  if (lower === 'space' || trimmed === ' ') {
-    const code = virtualKeyCodeFor('SPACE');
-    return code === null ? null : [code];
-  }
-  if (lower === 'enter' || lower === 'return') {
-    const code = virtualKeyCodeFor('ENTER');
-    return code === null ? null : [code];
-  }
-  if (lower === 'backspace' || lower === 'bksp') {
-    const code = virtualKeyCodeFor('BACKSPACE');
-    return code === null ? null : [code];
-  }
-  if (trimmed.length === 1) {
-    const ch = trimmed;
-    if (/[a-zA-Z]/.test(ch)) {
-      const letter = virtualKeyCodeFor(ch.toUpperCase());
-      if (letter === null) return null;
-      const needShift = shift || ch === ch.toUpperCase() && ch !== ch.toLowerCase();
-      return needShift ? [VIRTUAL_KEY_CODES.SHIFT, letter] : [letter];
-    }
-    if (/[0-9]/.test(ch)) {
-      const digit = virtualKeyCodeFor(ch);
-      if (digit === null) return null;
-      return shift ? [VIRTUAL_KEY_CODES.SHIFT, digit] : [digit];
-    }
-    const digitForSymbol = SHIFTED_DIGIT_SYMBOLS[ch];
-    if (digitForSymbol) {
-      const digit = virtualKeyCodeFor(digitForSymbol);
-      if (digit === null) return null;
-      return [VIRTUAL_KEY_CODES.SHIFT, digit];
-    }
-    if (ch === '-' || ch === '_') {
-      // VK_OEM_MINUS 0xBD; underscore needs Shift
-      return ch === '_' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xbd] : [0xbd];
-    }
-    if (ch === '=' || ch === '+') {
-      return ch === '+' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xbb] : [0xbb];
-    }
-    if (ch === ',' || ch === '<') {
-      return ch === '<' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xbc] : [0xbc];
-    }
-    if (ch === '.' || ch === '>') {
-      return ch === '>' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xbe] : [0xbe];
-    }
-    if (ch === '/' || ch === '?') {
-      return ch === '?' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xbf] : [0xbf];
-    }
-    if (ch === ';' || ch === ':') {
-      return ch === ':' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xba] : [0xba];
-    }
-    if (ch === "'" || ch === '"') {
-      return ch === '"' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xde] : [0xde];
-    }
-    if (ch === '[' || ch === '{') {
-      return ch === '{' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xdb] : [0xdb];
-    }
-    if (ch === ']' || ch === '}') {
-      return ch === '}' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xdd] : [0xdd];
-    }
-    if (ch === '\\' || ch === '|') {
-      return ch === '|' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xdc] : [0xdc];
-    }
-    if (ch === '`' || ch === '~') {
-      return ch === '~' || shift ? [VIRTUAL_KEY_CODES.SHIFT, 0xc0] : [0xc0];
-    }
-  }
-  const named = virtualKeyCodeFor(trimmed);
-  return named === null ? null : (shift ? [VIRTUAL_KEY_CODES.SHIFT, named] : [named]);
-}
 
 function formatUsbDebugEvent(prefix: string, args: number[]): string {
   const [type, arg1, arg2, arg3, arg4] = args;
@@ -1516,30 +1421,7 @@ export class BridgeService extends EventEmitter {
     [SHORTCUT_EVENT.SLEEP_CONTROLLER]: () => this.applySleepShortcut(),
     [SHORTCUT_EVENT.MIC_MUTE_ON]: () => this.applyControllerMicMuteEvent(true),
     [SHORTCUT_EVENT.MIC_MUTE_OFF]: () => this.applyControllerMicMuteEvent(false),
-    [SHORTCUT_EVENT.PS_BUTTON]: () => this.handlePsButtonShortcut(),
-    [SHORTCUT_EVENT.NAV_LEFT]: () => { this.emit('kitsune-nav', 'left'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_RIGHT]: () => { this.emit('kitsune-nav', 'right'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_UP]: () => { this.emit('kitsune-nav', 'up'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_DOWN]: () => { this.emit('kitsune-nav', 'down'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_SELECT]: () => { this.emit('kitsune-nav', 'select'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_CANCEL]: () => { this.emit('kitsune-nav', 'cancel'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.OVERLAY_MOVE_LEFT]: () => { this.emit('kitsune-move', 'left'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.OVERLAY_MOVE_RIGHT]: () => { this.emit('kitsune-move', 'right'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.OVERLAY_MOVE_UP]: () => { this.emit('kitsune-move', 'up'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.OVERLAY_MOVE_DOWN]: () => { this.emit('kitsune-move', 'down'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_KB_L1]: () => { this.emit('kitsune-nav', 'kb-l1'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_KB_R1]: () => { this.emit('kitsune-nav', 'kb-r1'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_KB_L2]: () => { this.emit('kitsune-nav', 'kb-l2'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_KB_R2]: () => { this.emit('kitsune-nav', 'kb-r2'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_KB_SQUARE]: () => { this.emit('kitsune-nav', 'kb-square'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_KB_GYRO]: () => { this.emit('kitsune-nav', 'kb-gyro'); return Promise.resolve(); },
-    [SHORTCUT_EVENT.NAV_KB_TRIANGLE]: () => { this.emit('kitsune-nav', 'kb-triangle'); return Promise.resolve(); }
   };
-
-  private async handlePsButtonShortcut(): Promise<void> {
-    this.emit('ps-button');
-    this.emit('toggle-kitsune-bar');
-  }
 
   private readonly wakeOnLan: WakeOnLanService;
   private readonly wakeOnLanReadiness = new WakeOnLanReadinessService();
@@ -3216,9 +3098,6 @@ export class BridgeService extends EventEmitter {
       case 'lighting-up':
         await this.stepLightbarBrightness(step);
         return;
-      case 'toggle-kitsune-bar':
-        this.emit('toggle-kitsune-bar');
-        return;
     }
   }
 
@@ -4231,52 +4110,10 @@ export class BridgeService extends EventEmitter {
     return this.getSnapshot();
   }
 
-  async setKitsuneBarSettings(kitsuneBarSettings: KitsuneBarSettings): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.update({ kitsuneBarSettings });
-    this.emitSnapshot();
-    return this.getSnapshot();
-  }
 
-  async setInputSuppressed(suppressed: boolean): Promise<boolean> {
-    if (this.snapshot.state !== 'connected') {
-      return false;
-    }
-    try {
-      await this.sendCommand(
-        COMMAND_ID.SET_INPUT_SUPPRESSED,
-        suppressed ? 1 : 0
-      );
-      return true;
-    } catch (err) {
-      console.warn('[BridgeService] Failed to set input suppressed:', err);
-      return false;
-    }
-  }
 
-  /** Types one virtual key into the focused OS window (Kitsune Bar gamepad keyboard). */
-  async typeVirtualKey(key: string, shift = false): Promise<{ ok: boolean; message: string }> {
-    const codes = virtualKeyCodesForTypeKey(key, shift);
-    if (!codes || codes.length === 0) {
-      return { ok: false, message: `Unsupported key: ${key}` };
-    }
-    try {
-      await this.keyboardInput.tap(codes);
-      return { ok: true, message: 'ok' };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return { ok: false, message };
-    }
-  }
 
-  /** Reads Windows default playback device master volume (0–100). */
-  async getSystemVolume(): Promise<number> {
-    return getSystemVolumePercent();
-  }
 
-  /** Sets Windows default playback device master volume (0–100). */
-  async setSystemVolume(percent: number): Promise<number> {
-    return setSystemVolumePercent(percent);
-  }
 
   private async applyChordBindings(settings: CompanionSettings): Promise<void> {
     const activeAssignments = settings.chordAssignments.filter((assignment) => (

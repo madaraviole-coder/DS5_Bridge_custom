@@ -2303,6 +2303,10 @@ void bt_set_lightbar_restore_enabled(bool enabled) {
     }
 }
 
+bool bt_lightbar_restore_enabled() {
+    return lightbar_restore_enabled;
+}
+
 void bt_schedule_lightbar_restore(uint32_t delay_ms) {
     if (!lightbar_restore_enabled || hid_interrupt_cid == 0) {
         return;

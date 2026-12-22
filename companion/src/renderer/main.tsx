@@ -7,7 +7,6 @@ import '@fontsource/montserrat/latin-600.css';
 // The base stylesheet loads first so feature stylesheets imported by components cascade after it.
 import './styles.css';
 import { App } from './App';
-import { KitsuneBarOverlay } from './components/layout/KitsuneBarOverlay';
 import { initWebBridgeIfNeeded } from './web-bridge-adapter';
 import { ErrorBoundary, RootErrorFallback } from './components/common/ErrorBoundary';
 import { RendererFailureBoundary } from './common/RendererFailureBoundary';
@@ -21,14 +20,13 @@ applyStoredUiThemePreset();
 applyStoredUiTextScalePercent();
 initWebBridgeIfNeeded();
 
-const isKitsuneBarWindow = window.location.hash === '#kitsune-bar';
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <RendererLocalization>
       <RendererFailureBoundary>
         <ErrorBoundary fallbackComponent={RootErrorFallback}>
-          {isKitsuneBarWindow ? <KitsuneBarOverlay /> : <App />}
+          <App />
         </ErrorBoundary>
       </RendererFailureBoundary>
     </RendererLocalization>

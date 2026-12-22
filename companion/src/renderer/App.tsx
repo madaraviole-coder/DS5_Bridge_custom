@@ -14,7 +14,6 @@ import {
   LazyButtonRemappingPage,
   LazyChordsPage,
   LazyDevicesPage,
-  LazyKitsuneBarPage,
   LazySettingsPage,
   LazyStickDeadzonesPage,
   LazySystemPage
@@ -353,15 +352,6 @@ export function App() {
             />
           </DeferredPage>
 
-          <DeferredPage active={activeControlTab === 'kitsune-bar'}>
-            <LazyKitsuneBarPage
-              active={activeControlTab === 'kitsune-bar'}
-              snapshot={snapshot}
-              connected={connected}
-              pendingAction={pendingAction}
-              runAction={runtime.runAction}
-            />
-          </DeferredPage>
 
           <DeferredPage active={activeControlTab === 'devices'}>
             <LazyDevicesPage active={activeControlTab === 'devices'} controller={devices} pendingAction={pendingAction} />

@@ -18,7 +18,6 @@ import { ChordFunctionModal } from './ChordFunctionModal';
 import { ProfileDialogModal } from './ProfileDialogModal';
 import { GameProfilesModal } from './GameProfilesModal';
 import { GameProfileDeleteModal } from './GameProfileDeleteModal';
-import { KitsuneBarModal } from './KitsuneBarModal';
 import { BridgeSettingsPreferencesModal } from './BridgeSettingsPreferencesModal';
 import { KITSUNE_INPUT_PURCHASE_URL, KITSUNE_INPUT_URL } from '../../constants/app-constants';
 
@@ -98,9 +97,6 @@ export interface AppModalsProps {
   saveCurrentGameProfile: () => Promise<void>;
   confirmDeleteGameProfile: (id: string) => Promise<void>;
 
-  // Kitsune Bar Modal
-  isKitsuneBarInfoOpen: boolean;
-  setIsKitsuneBarInfoOpen: (open: boolean) => void;
 
   // Bridge Settings Modal
   showBridgeSettings: boolean;
@@ -175,8 +171,6 @@ export function AppModals({
   closeGameProfileForm,
   saveCurrentGameProfile,
   confirmDeleteGameProfile,
-  isKitsuneBarInfoOpen,
-  setIsKitsuneBarInfoOpen,
   showBridgeSettings,
   setShowBridgeSettings,
   usbSuspendDisconnectSupported,
@@ -314,10 +308,6 @@ export function AppModals({
         onConfirm={confirmDeleteGameProfile}
       />
 
-      <KitsuneBarModal
-        isOpen={isKitsuneBarInfoOpen}
-        onClose={() => setIsKitsuneBarInfoOpen(false)}
-      />
 
       <BridgeSettingsPreferencesModal
         isOpen={showBridgeSettings}

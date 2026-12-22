@@ -493,6 +493,28 @@ describe('SettingsStore', () => {
     expect(new SettingsStore(userDataPath).get().chordFunctions).toEqual(functions);
   });
 
+  it('drops saved Kitsune Bar chords without reassigning their buttons', () => {
+    const store = new SettingsStore(tempUserDataPath());
+    const functions = [{
+      id: 'legacy-overlay',
+      name: 'Toggle Kitsune Bar',
+      type: 'controller-setting',
+      action: 'toggle-kitsune-bar'
+    }] as unknown as ChordFunction[];
+    const assignments: ChordAssignment[] = [{
+      id: 'legacy-overlay-chord',
+      kind: 'chord',
+      starter: 'ps',
+      button: 'cross',
+      functionId: 'legacy-overlay'
+    }];
+
+    const updated = store.setChordConfiguration(functions, assignments);
+
+    expect(updated.chordFunctions).toEqual([]);
+    expect(updated.chordAssignments).toEqual([]);
+  });
+
   it('normalizes controller-setting chord step percent', () => {
     const userDataPath = tempUserDataPath();
     const store = new SettingsStore(userDataPath);

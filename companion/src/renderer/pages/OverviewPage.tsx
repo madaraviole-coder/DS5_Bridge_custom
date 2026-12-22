@@ -41,8 +41,6 @@ export interface OverviewPageProps {
   selectedControllerProfile?: ControllerProfile | null;
   selectControlTab: (tab: ControlTab) => void;
   setIsGameProfilesModalOpen: (open: boolean) => void;
-  setIsKitsuneBarInfoOpen: (open: boolean) => void;
-  kitsuneInputLogoUrl: string;
   activeFeedbackTestUnavailable: boolean;
   runFeedbackTest: () => void;
   testSpeakerUnavailable: boolean;
@@ -125,8 +123,6 @@ export function OverviewPage({
   selectedControllerProfile,
   selectControlTab,
   setIsGameProfilesModalOpen,
-  setIsKitsuneBarInfoOpen,
-  kitsuneInputLogoUrl,
   activeFeedbackTestUnavailable,
   runFeedbackTest,
   testSpeakerUnavailable,
@@ -288,27 +284,6 @@ export function OverviewPage({
           </div>
         </div>
 
-        <div className="overview-card overview-card-interactive" role="region" aria-label="Kitsune Bar">
-          <div className="overview-card-header">
-            <span className="feature-icon overview-icon kitsune-icon">
-              <img src={kitsuneInputLogoUrl} alt="" className="kitsune-card-logo" />
-            </span>
-            <div className="overview-card-meta">
-              <span className="overview-card-label">Kitsune Bar</span>
-              <strong className="overview-card-value">Quick Overlay</strong>
-              <span className="overview-card-badge-note">PS Home Button</span>
-            </div>
-          </div>
-          <div className="overview-card-footer">
-            <button
-              type="button"
-              className="overview-card-action-button"
-              onClick={() => setIsKitsuneBarInfoOpen(true)}
-            >
-              Open Kitsune Bar
-            </button>
-          </div>
-        </div>
       </div>
 
       <div className="overview-control-grid">

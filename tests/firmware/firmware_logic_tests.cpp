@@ -21,7 +21,6 @@
 #include "dualsense_output.h"
 #include "haptics_test_signal.h"
 #include "kitsune_button_gesture.h"
-#include "kitsune_stick_nav.h"
 #include "output_scheduler.h"
 #include "radial_deadzone.h"
 #include "touchpad_zone.h"
@@ -51,8 +50,16 @@ void bt_set_classic_rumble_output(uint8_t right, uint8_t left) {
     (void)left;
 }
 
+bool bt_lightbar_restore_enabled() {
+    return true;
+}
+
+static uint8_t last_temporary_lightbar_red = 0;
+static unsigned temporary_lightbar_updates = 0;
+
 void bt_set_temporary_lightbar_color(uint8_t red, uint8_t green, uint8_t blue, uint8_t brightness_percent, uint32_t delay_ms) {
-    (void)red;
+    last_temporary_lightbar_red = red;
+    ++temporary_lightbar_updates;
     (void)green;
     (void)blue;
     (void)brightness_percent;
@@ -2214,6 +2221,32 @@ void turbo_controller_first_hit_is_immediate_and_alternates() {
     EXPECT_EQ(report[7] & 0x20, 0x20);
 }
 
+void turbo_controller_lightbar_alternates_while_held() {
+    turbo_controller_init();
+    turbo_controller_set_config(true, 10, false, TurboCross);
+    temporary_lightbar_updates = 0;
+
+    std::array<uint8_t, 64> report{};
+    const auto process = [&](uint32_t now_us, bool pressed) {
+        report[7] = pressed ? 0x20 : 0;
+        turbo_controller_process_report(report.data(), static_cast<uint16_t>(report.size()), now_us, false);
+    };
+
+    process(100000, true);
+    EXPECT_EQ(temporary_lightbar_updates, 1u);
+    EXPECT_EQ(last_temporary_lightbar_red, 0xC0);
+    process(449999, true);
+    EXPECT_EQ(temporary_lightbar_updates, 1u);
+    process(450000, true);
+    EXPECT_EQ(temporary_lightbar_updates, 2u);
+    EXPECT_EQ(last_temporary_lightbar_red, 0x00);
+    process(800000, false);
+    EXPECT_EQ(temporary_lightbar_updates, 2u);
+    process(810000, true);
+    EXPECT_EQ(temporary_lightbar_updates, 3u);
+    EXPECT_EQ(last_temporary_lightbar_red, 0xC0);
+}
+
 void turbo_controller_disabled_bypasses_all() {
     turbo_controller_init();
     turbo_controller_set_config(false, 10, false, TurboCross);
@@ -2279,24 +2312,7 @@ void chord_keyboard_action_decodes_modifiers_and_usage() {
     EXPECT_EQ(action_param & 0x04, 0);
 }
 
-void kitsune_stick_nav_deadzone_and_axes() {
-    EXPECT_EQ(kitsune_stick_nav_direction(128, 128, 40), 0);
-    EXPECT_EQ(kitsune_stick_nav_direction(100, 128, 40), 0);
-    EXPECT_EQ(kitsune_stick_nav_direction(80, 128, 40), 1);
-    EXPECT_EQ(kitsune_stick_nav_direction(180, 128, 40), 2);
-    EXPECT_EQ(kitsune_stick_nav_direction(128, 80, 40), 3);
-    EXPECT_EQ(kitsune_stick_nav_direction(128, 180, 40), 4);
-}
 
-void kitsune_stick_nav_repeat_timing() {
-    bool is_repeat = false;
-    EXPECT_TRUE(kitsune_stick_nav_should_fire(1, 0, 1000, 0, &is_repeat));
-    EXPECT_FALSE(is_repeat);
-    EXPECT_FALSE(kitsune_stick_nav_should_fire(1, 1, 1000, 2000, &is_repeat));
-    EXPECT_TRUE(kitsune_stick_nav_should_fire(1, 1, 2500, 2000, &is_repeat));
-    EXPECT_TRUE(is_repeat);
-    EXPECT_FALSE(kitsune_stick_nav_should_fire(0, 1, 3000, 2000, &is_repeat));
-}
 
 struct TestCase {
     char const *name;
@@ -2306,11 +2322,10 @@ struct TestCase {
 std::vector<TestCase> tests{
     {"chord payload validation supports 3byte and 6byte formats", chord_payload_validation_supports_3byte_and_6byte_formats},
     {"chord keyboard action decodes modifiers and usage", chord_keyboard_action_decodes_modifiers_and_usage},
-    {"kitsune stick nav deadzone and axes", kitsune_stick_nav_deadzone_and_axes},
-    {"kitsune stick nav repeat timing", kitsune_stick_nav_repeat_timing},
     {"turbo controller initial config defaults", turbo_controller_initial_config_defaults},
     {"turbo controller set config updates and clamps", turbo_controller_set_config_updates_and_clamps},
     {"turbo controller first hit is immediate and alternates", turbo_controller_first_hit_is_immediate_and_alternates},
+    {"turbo controller lightbar alternates while held", turbo_controller_lightbar_alternates_while_held},
     {"turbo controller disabled bypasses all", turbo_controller_disabled_bypasses_all},
     {"touchpad zone detect identifies quadrants and deadzone", touchpad_zone_detect_identifies_quadrants_and_deadzone},
     {"touchpad zone process report remaps clicks", touchpad_zone_process_report_remaps_clicks},

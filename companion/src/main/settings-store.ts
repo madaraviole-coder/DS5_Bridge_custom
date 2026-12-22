@@ -49,8 +49,6 @@ import type {
   CompanionSettings,
   GameProfile,
   GyroSettings,
-  KitsuneBarItemConfig,
-  KitsuneBarSettings,
   ModsServerSettings,
   MultiActionsSettings,
   PcWakeSettings,
@@ -139,30 +137,6 @@ export const DEFAULT_MODS_SERVER_SETTINGS: ModsServerSettings = {
   authToken: 'kitsune-local-key',
   allowMCP: true,
   corsAllowedOrigins: ['*']
-};
-
-export const DEFAULT_KITSUNE_BAR_ITEMS: KitsuneBarItemConfig[] = [
-  { id: 'controller', name: 'Controller', icon: 'gamepad', type: 'module', layer: 1, order: 0, enabled: true },
-  { id: 'lab', name: 'Lab', icon: 'flask', type: 'module', layer: 1, order: 1, enabled: true },
-  { id: 'audio', name: 'Audio', icon: 'volume', type: 'module', layer: 1, order: 2, enabled: true },
-  { id: 'mic', name: 'Mic', icon: 'mic', type: 'module', layer: 1, order: 3, enabled: true },
-  { id: 'music', name: 'Music', icon: 'music', type: 'module', layer: 1, order: 4, enabled: true },
-  { id: 'screenshot', name: 'Screenshot', icon: 'camera', type: 'module', layer: 1, order: 5, enabled: true }
-];
-
-export const DEFAULT_KITSUNE_BAR_SETTINGS: KitsuneBarSettings = {
-  enabled: true,
-  toggleShortcut: 'ps-button',
-  customHotkey: 'Control+Shift+K',
-  debounceMs: 350,
-  transparencyPercent: 90,
-  alwaysOnTop: true,
-  showQuickSettings: true,
-  showBattery: true,
-  showPresetPicker: true,
-  activeLayer: 1,
-  totalLayers: 2,
-  items: [...DEFAULT_KITSUNE_BAR_ITEMS]
 };
 
 export const DEFAULT_TURBO_SETTINGS: TurboSettings = {
@@ -361,7 +335,6 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
   virtualCursorSettings: { ...DEFAULT_VIRTUAL_CURSOR_SETTINGS },
   pcWakeSettings: { ...DEFAULT_PC_WAKE_SETTINGS },
   modsServerSettings: { ...DEFAULT_MODS_SERVER_SETTINGS },
-  kitsuneBarSettings: { ...DEFAULT_KITSUNE_BAR_SETTINGS },
   gameProfileAutoSwitchEnabled: true,
   gameProfiles: []
 };
@@ -890,6 +863,10 @@ function normalizeChordFunction(value: unknown, index: number): ChordFunction | 
           : 'play-pause'
       };
     case 'controller-setting': {
+      const savedAction: unknown = candidate.action;
+      if (savedAction === 'toggle-kitsune-bar') {
+        return null;
+      }
       const action = CHORD_CONTROLLER_SETTING_ACTIONS.has(candidate.action as ChordControllerSettingAction)
         ? candidate.action as ChordControllerSettingAction
         : 'sleep-controller';
@@ -1034,10 +1011,6 @@ function cloneSettings(settings: CompanionSettings): CompanionSettings {
       ...settings.modsServerSettings,
       corsAllowedOrigins: [...settings.modsServerSettings.corsAllowedOrigins]
     } : undefined,
-    kitsuneBarSettings: settings.kitsuneBarSettings ? {
-      ...settings.kitsuneBarSettings,
-      items: settings.kitsuneBarSettings.items ? settings.kitsuneBarSettings.items.map((item) => ({ ...item })) : undefined
-    } : undefined
   };
 }
 
@@ -1318,16 +1291,6 @@ function normalizeSettings(value: Partial<CompanionSettings> | null | undefined)
       ...value.modsServerSettings,
       port: Number.isFinite(value.modsServerSettings.port) ? Math.max(1024, Math.min(65535, value.modsServerSettings.port)) : DEFAULT_MODS_SERVER_SETTINGS.port
     } : DEFAULT_MODS_SERVER_SETTINGS,
-    kitsuneBarSettings: value?.kitsuneBarSettings ? {
-      ...DEFAULT_KITSUNE_BAR_SETTINGS,
-      ...value.kitsuneBarSettings,
-      debounceMs: typeof value.kitsuneBarSettings.debounceMs === 'number' && Number.isFinite(value.kitsuneBarSettings.debounceMs)
-        ? Math.max(150, Math.min(800, Math.round(value.kitsuneBarSettings.debounceMs)))
-        : (DEFAULT_KITSUNE_BAR_SETTINGS.debounceMs ?? 350),
-      items: Array.isArray(value.kitsuneBarSettings.items)
-        ? value.kitsuneBarSettings.items.map((it: any) => ({ ...it }))
-        : [...DEFAULT_KITSUNE_BAR_ITEMS]
-    } : DEFAULT_KITSUNE_BAR_SETTINGS,
     gameProfileAutoSwitchEnabled: typeof value?.gameProfileAutoSwitchEnabled === 'boolean'
       ? value.gameProfileAutoSwitchEnabled
       : DEFAULT_SETTINGS.gameProfileAutoSwitchEnabled,

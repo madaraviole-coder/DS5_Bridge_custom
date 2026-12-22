@@ -10,7 +10,6 @@ import {
   IconBolt as Zap,
   IconCards,
   IconBooks,
-  IconLayoutNavbar
 } from '@tabler/icons-react';
 import type { BridgeSnapshot } from '../../../shared/types';
 import { CustomSelect, type CustomSelectOption } from '../ui/CustomSelect';
@@ -72,7 +71,7 @@ export function Sidebar({
   controllerImage,
   onOpenLibrary
 }: SidebarProps) {
-  const [gamesOverlayExpanded, setGamesOverlayExpanded] = useState(true);
+  const [gamesExpanded, setGamesExpanded] = useState(true);
   return (
     <section className={`hero-card status-${statusTone}`}>
       <div className="sidebar-section-label">Device</div>
@@ -280,48 +279,33 @@ export function Sidebar({
             );
           })}
           <div
-            className={`control-tab-group ${gamesOverlayExpanded ? 'expanded' : ''} ${
-              activeControlTab === 'kitsune-bar' ? 'contains-active' : ''
-            }`}
+            className={`control-tab-group ${gamesExpanded ? 'expanded' : ''}`}
           >
             <button
-              id="control-group-games-overlay"
+              id="control-group-games"
               type="button"
               className="control-tab-group-trigger"
-              aria-expanded={gamesOverlayExpanded}
-              aria-controls="control-group-panel-games-overlay"
-              onClick={() => setGamesOverlayExpanded((current) => !current)}
+              aria-expanded={gamesExpanded}
+              aria-controls="control-group-panel-games"
+              onClick={() => setGamesExpanded((current) => !current)}
             >
               <IconCards size={18} stroke={2} />
-              <span>Games &amp; Overlay</span>
+              <span>Games</span>
               <ChevronDown className="control-tab-group-chevron" size={16} stroke={2} aria-hidden="true" />
             </button>
-            <div id="control-group-panel-games-overlay" className="control-tab-group-panel" aria-hidden={!gamesOverlayExpanded}>
+            <div id="control-group-panel-games" className="control-tab-group-panel" aria-hidden={!gamesExpanded}>
               <div className="control-tab-group-clip">
-                <div className="control-tab-group-items" role="group" aria-labelledby="control-group-games-overlay">
+                <div className="control-tab-group-items" role="group" aria-labelledby="control-group-games">
                   <button
                     id="control-tab-library"
                     type="button"
                     role="tab"
-                    tabIndex={gamesOverlayExpanded ? undefined : -1}
+                    tabIndex={gamesExpanded ? undefined : -1}
                     className="control-tab-button nested"
                     onClick={() => onOpenLibrary?.()}
                   >
                     <IconBooks size={18} stroke={2} />
                     <span>Library</span>
-                  </button>
-                  <button
-                    id="control-tab-kitsune-bar"
-                    type="button"
-                    role="tab"
-                    tabIndex={gamesOverlayExpanded ? undefined : -1}
-                    aria-selected={activeControlTab === 'kitsune-bar'}
-                    aria-controls={controlPanelIdFor('kitsune-bar')}
-                    className={`control-tab-button nested ${activeControlTab === 'kitsune-bar' ? 'active' : ''}`}
-                    onClick={() => selectControlTab('kitsune-bar')}
-                  >
-                    <IconLayoutNavbar size={18} stroke={2} />
-                    <span>Kitsune Bar</span>
                   </button>
                 </div>
               </div>

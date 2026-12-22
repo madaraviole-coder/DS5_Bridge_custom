@@ -18,7 +18,6 @@
 #include "home_chord_gate.h"
 #include "host_input.h"
 #include "keyboard_tap_sequencer.h"
-#include "kitsune_stick_nav.h"
 #include "persona/host_persona.h"
 #include "radial_deadzone.h"
 #include "trigger_motor_power.h"
@@ -182,7 +181,6 @@ enum CommandId : uint8_t {
     CommandSetEdgeProfileSwitchingBlocked = 0x45,
     CommandSetTouchpadZoneConfig = 0x46,
     CommandSetTurboConfig = 0x47,
-    CommandSetInputSuppressed = 0x48,
     // Wake-on-LAN: the opcode is in value, its arguments in the payload. It
     // is queued here and run from the main loop (companion_wake_command_poll).
     CommandWakeOnLan = 0x57,
@@ -214,24 +212,6 @@ enum ShortcutEvent : uint8_t {
     ShortcutEventSleepController = 0x03,
     ShortcutEventMicMuteOn = 0x04,
     ShortcutEventMicMuteOff = 0x05,
-    ShortcutEventPsButton = 0x06,
-    ShortcutEventNavLeft = 0x07,
-    ShortcutEventNavRight = 0x08,
-    ShortcutEventNavUp = 0x09,
-    ShortcutEventNavDown = 0x0A,
-    ShortcutEventNavSelect = 0x0B,
-    ShortcutEventNavCancel = 0x0C,
-    ShortcutEventOverlayMoveLeft = 0x0D,
-    ShortcutEventOverlayMoveRight = 0x0E,
-    ShortcutEventOverlayMoveUp = 0x0F,
-    ShortcutEventOverlayMoveDown = 0x10,
-    ShortcutEventNavKbL1 = 0x11,
-    ShortcutEventNavKbR1 = 0x12,
-    ShortcutEventNavKbL2 = 0x13,
-    ShortcutEventNavKbR2 = 0x14,
-    ShortcutEventNavKbSquare = 0x15,
-    ShortcutEventNavKbGyro = 0x16,
-    ShortcutEventNavKbTriangle = 0x17,
 };
 
 enum ShortcutSetting : uint8_t {
@@ -291,6 +271,8 @@ constexpr ShortcutBinding kShortcutBindings[] = {
 constexpr size_t kShortcutBindingCount = sizeof(kShortcutBindings) / sizeof(kShortcutBindings[0]);
 constexpr uint8_t kShortcutEventQueueDepth = 8;
 constexpr uint8_t kDynamicShortcutEventBase = 0x20;
+// Ignore persisted bindings and commands from older releases for the removed overlay.
+constexpr uint8_t kRetiredOverlayChordAction = 22;
 constexpr uint8_t kDynamicChordBindingMax = 16;
 constexpr uint8_t kChordStarterHome = 1;
 constexpr uint8_t kChordStarterLfn = 2;
@@ -393,7 +375,6 @@ bool mute_button_last_pressed = false;
 bool sleep_keybind_enabled = false;
 bool speaker_volume_shortcut_enabled = false;
 bool edge_profile_switching_blocked = false;
-static bool s_input_suppressed = false;
 uint8_t left_stick_radial_deadzone_percent = 0;
 uint8_t right_stick_radial_deadzone_percent = 0;
 bool shortcut_binding_last_pressed[kShortcutBindingCount]{};
@@ -922,7 +903,6 @@ void restore_defaults() {
     sleep_keybind_enabled = false;
     speaker_volume_shortcut_enabled = false;
     edge_profile_switching_blocked = false;
-    s_input_suppressed = false;
     left_stick_radial_deadzone_percent = 0;
     right_stick_radial_deadzone_percent = 0;
     std::fill(shortcut_binding_last_pressed, shortcut_binding_last_pressed + kShortcutBindingCount, false);
@@ -1449,11 +1429,14 @@ void save_dynamic_chord_bindings_to_flash();
 
 void set_dynamic_chord_bindings(uint8_t const *payload, uint16_t count, uint16_t len = 0) {
     clear_dynamic_chord_bindings(false);
-    dynamic_chord_binding_count = static_cast<uint8_t>(count);
     const bool is_extended = (len >= count * 6);
     const uint8_t stride = is_extended ? 6 : 3;
-    for (uint8_t i = 0; i < dynamic_chord_binding_count; i++) {
-        dynamic_chord_bindings[i] = {
+    for (uint8_t i = 0; i < count; i++) {
+        if (is_extended && payload[i * stride + 3] == ChordActionControllerSetting
+            && payload[i * stride + 4] == kRetiredOverlayChordAction) {
+            continue;
+        }
+        dynamic_chord_bindings[dynamic_chord_binding_count++] = {
             payload[i * stride],
             payload[i * stride + 1],
             static_cast<RemapButton>(payload[i * stride + 2]),
@@ -1824,9 +1807,13 @@ void load_dynamic_chord_bindings_from_flash() {
     if (len < 2 + count * 6) {
         return;
     }
-    dynamic_chord_binding_count = count;
+    dynamic_chord_binding_count = 0;
     for (uint8_t i = 0; i < count; i++) {
-        dynamic_chord_bindings[i] = {
+        if (buffer[2 + i * 6 + 3] == ChordActionControllerSetting
+            && buffer[2 + i * 6 + 4] == kRetiredOverlayChordAction) {
+            continue;
+        }
+        dynamic_chord_bindings[dynamic_chord_binding_count++] = {
             buffer[2 + i * 6 + 0],
             buffer[2 + i * 6 + 1],
             static_cast<RemapButton>(buffer[2 + i * 6 + 2]),
@@ -1968,8 +1955,6 @@ void execute_dynamic_chord_standalone(const DynamicChordBinding &binding) {
                 turbo_controller_set_config(!cfg.enabled, cfg.speed_cps, cfg.humanize, cfg.mask);
                 break;
             }
-            case ChordCtrlToggleKitsuneBar:
-                break;
             default:
                 break;
         }
@@ -3104,11 +3089,6 @@ void handle_command(uint8_t const *buffer, uint16_t bufsize) {
             set_ack(command_id, sequence, AckOk);
             return;
 
-        case CommandSetInputSuppressed:
-            s_input_suppressed = (value != 0);
-            set_ack(command_id, sequence, AckOk);
-            return;
-
         case CommandSetPollingRateMode:
             if (value > 2 || !usb_set_hid_polling_rate_mode(static_cast<uint8_t>(value))) {
                 set_ack(command_id, sequence, AckInvalidValue);
@@ -3945,214 +3925,6 @@ void companion_process_controller_report(uint8_t *report, uint16_t len) {
     const bool home_raw_for_turbo = home_pressed;
     turbo_controller_process_report(report, len, now, home_raw_for_turbo);
 
-    // PS Home button 1.0s hold -> queue ShortcutEventPsButton
-    // ponytail: fixed 1.0s (1,000,000 us) hold threshold; upgrade to configurable duration if user profile demands it.
-    static uint32_t s_home_press_start_us = 0;
-    static bool s_home_hold_triggered = false;
-    static bool s_home_chord_consumed_latched = false;
-    static bool s_home_button_last_pressed = false;
-
-    if (home_pressed) {
-        if (!s_home_button_last_pressed) {
-            s_home_press_start_us = now;
-            s_home_hold_triggered = false;
-            s_home_chord_consumed_latched = false;
-        }
-        if (home_chord_consumed || s_laptop_mode_chord_latched || (home_pressed && dpad_pressed)) {
-            s_home_chord_consumed_latched = true;
-        }
-        if (!s_home_hold_triggered && static_cast<int32_t>(now - s_home_press_start_us) >= 1000000) {
-            s_home_hold_triggered = true;
-            if (!s_home_chord_consumed_latched && !s_laptop_mode_chord_latched) {
-                queue_shortcut_event(ShortcutEventPsButton);
-            }
-        }
-    } else {
-        s_home_press_start_us = 0;
-        s_home_hold_triggered = false;
-        s_home_chord_consumed_latched = false;
-    }
-    s_home_button_last_pressed = home_pressed;
-
-    // Input suppression & overlay gamepad navigation
-    // ponytail: D-pad rising-edge + left-stick threshold with hold-repeat; upgrade to configurable deadzone if needed.
-    static uint8_t s_nav_prev_dpad = kDpadNeutral;
-    static bool s_nav_prev_cross = false;
-    static bool s_nav_prev_circle = false;
-    static bool s_nav_prev_l1 = false;
-    static bool s_nav_prev_r1 = false;
-    static bool s_nav_prev_l2 = false;
-    static bool s_nav_prev_r2 = false;
-    static bool s_nav_prev_square = false;
-    static bool s_nav_prev_triangle = false;
-    static bool s_nav_prev_l3 = false;
-    static bool s_nav_prev_r3 = false;
-    static uint8_t s_stick_nav_dir = 0; // 0 none, 1 L, 2 R, 3 U, 4 D
-    static uint32_t s_stick_nav_next_us = 0;
-    static bool s_stick_nav_repeating = false;
-    static uint8_t s_stick_move_dir = 0;
-    static uint32_t s_stick_move_next_us = 0;
-    constexpr uint8_t kStickNavDeadzone = 40;
-    constexpr uint32_t kStickNavInitialRepeatUs = 220000;
-    constexpr uint32_t kStickNavRepeatUs = 120000;
-    constexpr uint32_t kStickMoveInitialRepeatUs = 60000;
-    constexpr uint32_t kStickMoveRepeatUs = 33000;
-
-    if (s_input_suppressed) {
-        const uint8_t cur_dpad = report[7] & kDpadMask;
-        const bool cur_cross = (report[7] & kCrossButtonBit) != 0;
-        const bool cur_circle = (report[7] & kCircleButtonBit) != 0;
-        const bool cur_square = (report[7] & kSquareButtonBit) != 0;
-        const bool cur_triangle = (report[7] & kTriangleButtonBit) != 0;
-        const bool cur_l1 = (report[8] & kL1ButtonBit) != 0;
-        const bool cur_r1 = (report[8] & kR1ButtonBit) != 0;
-        const bool cur_l2 = (report[8] & kL2ButtonBit) != 0 || report[4] > 32;
-        const bool cur_r2 = (report[8] & kR2ButtonBit) != 0 || report[5] > 32;
-        const bool cur_l3 = (report[8] & kL3ButtonBit) != 0;
-        const bool cur_r3 = (report[8] & kR3ButtonBit) != 0;
-
-        uint8_t dpad_nav_dir = 0;
-        if (cur_dpad != s_nav_prev_dpad) {
-            if (cur_dpad == kDpadLeft) {
-                dpad_nav_dir = 1;
-                queue_shortcut_event(ShortcutEventNavLeft);
-            } else if (cur_dpad == kDpadRight) {
-                dpad_nav_dir = 2;
-                queue_shortcut_event(ShortcutEventNavRight);
-            } else if (cur_dpad == kDpadUp) {
-                dpad_nav_dir = 3;
-                queue_shortcut_event(ShortcutEventNavUp);
-            } else if (cur_dpad == kDpadDown) {
-                dpad_nav_dir = 4;
-                queue_shortcut_event(ShortcutEventNavDown);
-            }
-        }
-
-        // Left stick → same nav events (skip if D-pad already fired this frame in same direction)
-        const uint8_t stick_dir = kitsune_stick_nav_direction(report[0], report[1], kStickNavDeadzone);
-        bool stick_is_repeat = false;
-        const bool stick_fire = kitsune_stick_nav_should_fire(
-            stick_dir,
-            s_stick_nav_dir,
-            now,
-            s_stick_nav_next_us,
-            &stick_is_repeat
-        );
-
-        if (stick_dir == 0) {
-            s_stick_nav_dir = 0;
-            s_stick_nav_repeating = false;
-            s_stick_nav_next_us = 0;
-        } else if (stick_fire) {
-            const bool is_new_dir = stick_dir != s_stick_nav_dir;
-            s_stick_nav_dir = stick_dir;
-            s_stick_nav_repeating = stick_is_repeat;
-            s_stick_nav_next_us = now + (is_new_dir ? kStickNavInitialRepeatUs : kStickNavRepeatUs);
-            if (!(is_new_dir && stick_dir == dpad_nav_dir)) {
-                if (stick_dir == 1) queue_shortcut_event(ShortcutEventNavLeft);
-                else if (stick_dir == 2) queue_shortcut_event(ShortcutEventNavRight);
-                else if (stick_dir == 3) queue_shortcut_event(ShortcutEventNavUp);
-                else queue_shortcut_event(ShortcutEventNavDown);
-            }
-        }
-        (void)s_stick_nav_repeating;
-
-        // Right stick → move Kitsune Bar overlay on screen
-        const uint8_t move_dir = kitsune_stick_nav_direction(report[2], report[3], kStickNavDeadzone);
-        bool move_is_repeat = false;
-        const bool move_fire = kitsune_stick_nav_should_fire(
-            move_dir,
-            s_stick_move_dir,
-            now,
-            s_stick_move_next_us,
-            &move_is_repeat
-        );
-        if (move_dir == 0) {
-            s_stick_move_dir = 0;
-            s_stick_move_next_us = 0;
-        } else if (move_fire) {
-            const bool is_new_move = move_dir != s_stick_move_dir;
-            s_stick_move_dir = move_dir;
-            s_stick_move_next_us = now + (is_new_move ? kStickMoveInitialRepeatUs : kStickMoveRepeatUs);
-            if (move_dir == 1) queue_shortcut_event(ShortcutEventOverlayMoveLeft);
-            else if (move_dir == 2) queue_shortcut_event(ShortcutEventOverlayMoveRight);
-            else if (move_dir == 3) queue_shortcut_event(ShortcutEventOverlayMoveUp);
-            else queue_shortcut_event(ShortcutEventOverlayMoveDown);
-        }
-        (void)move_is_repeat;
-
-        if (cur_cross && !s_nav_prev_cross) {
-            queue_shortcut_event(ShortcutEventNavSelect);
-        }
-        if (cur_circle && !s_nav_prev_circle) {
-            queue_shortcut_event(ShortcutEventNavCancel);
-        }
-        if (cur_l1 && !s_nav_prev_l1) {
-            queue_shortcut_event(ShortcutEventNavKbL1);
-        }
-        if (cur_r1 && !s_nav_prev_r1) {
-            queue_shortcut_event(ShortcutEventNavKbR1);
-        }
-        if (cur_l2 && !s_nav_prev_l2) {
-            queue_shortcut_event(ShortcutEventNavKbL2);
-        }
-        if (cur_r2 && !s_nav_prev_r2) {
-            queue_shortcut_event(ShortcutEventNavKbR2);
-        }
-        if (cur_square && !s_nav_prev_square) {
-            queue_shortcut_event(ShortcutEventNavKbSquare);
-        }
-        if (cur_triangle && !s_nav_prev_triangle) {
-            queue_shortcut_event(ShortcutEventNavKbTriangle);
-        }
-        const bool gyro_combo =
-            (cur_l3 && cur_r3) &&
-            ((!s_nav_prev_l3 && cur_l3) || (!s_nav_prev_r3 && cur_r3));
-        if (gyro_combo) {
-            queue_shortcut_event(ShortcutEventNavKbGyro);
-        }
-
-        s_nav_prev_dpad = cur_dpad;
-        s_nav_prev_cross = cur_cross;
-        s_nav_prev_circle = cur_circle;
-        s_nav_prev_square = cur_square;
-        s_nav_prev_triangle = cur_triangle;
-        s_nav_prev_l1 = cur_l1;
-        s_nav_prev_r1 = cur_r1;
-        s_nav_prev_l2 = cur_l2;
-        s_nav_prev_r2 = cur_r2;
-        s_nav_prev_l3 = cur_l3;
-        s_nav_prev_r3 = cur_r3;
-
-        // Neutralize report sent to host PC
-        report[0] = 128;
-        report[1] = 128;
-        report[2] = 128;
-        report[3] = 128;
-        report[4] = 0;
-        report[5] = 0;
-        report[7] = kDpadNeutral;
-        report[8] = 0;
-        report[9] &= static_cast<uint8_t>(~kHomeButtonBit);
-    } else {
-        s_nav_prev_dpad = kDpadNeutral;
-        s_nav_prev_cross = false;
-        s_nav_prev_circle = false;
-        s_nav_prev_l1 = false;
-        s_nav_prev_r1 = false;
-        s_nav_prev_l2 = false;
-        s_nav_prev_r2 = false;
-        s_nav_prev_square = false;
-        s_nav_prev_triangle = false;
-        s_nav_prev_l3 = false;
-        s_nav_prev_r3 = false;
-        s_stick_nav_dir = 0;
-        s_stick_nav_repeating = false;
-        s_stick_nav_next_us = 0;
-        s_stick_move_dir = 0;
-        s_stick_move_next_us = 0;
-    }
-
     // Process Touchpad modes (Laptop Touchpad vs 4-Zone Remapping)
     if (touchpad_mouse_is_active() && len >= 40) {
         BridgeTouchPoint points[2];
@@ -4213,14 +3985,6 @@ void companion_note_host_output_report(uint8_t const *report, uint16_t len) {
     host_output_report_len = next_len;
     host_output_report_id = next_id;
     memcpy(host_output_report_first16, next_first16, sizeof(host_output_report_first16));
-}
-
-void companion_set_input_suppressed(bool suppressed) {
-    s_input_suppressed = suppressed;
-}
-
-bool companion_is_input_suppressed() {
-    return s_input_suppressed;
 }
 
 #if DS5_TRIGGER_TRACE_ENABLED

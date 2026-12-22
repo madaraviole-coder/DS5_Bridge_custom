@@ -205,14 +205,10 @@ const customPagesSource = collectPagesAndComponentsSources();
     expect(customPagesSource).toContain('aria-label="Active Game"');
     expect(customPagesSource).toContain('aria-label="Active Profile"');
     expect(customPagesSource).toContain('aria-label="Library"');
-    expect(customPagesSource).toContain('aria-label="Kitsune Bar"');
     expect(customPagesSource).toContain('Auto-switch');
     expect(customPagesSource).toContain('switch switch-orange');
     expect(customPagesSource).toContain('Edit Profile');
     expect(customPagesSource).toContain('Game Profiles');
-    expect(customPagesSource).toContain('Open Kitsune Bar');
-    expect(customPagesSource).toContain('Quick Overlay');
-    expect(customPagesSource).toContain('PS Home Button');
 
     expect(customPagesSource).toContain('Technical Status');
     expect(customPagesSource).toContain('overview-technical-status');

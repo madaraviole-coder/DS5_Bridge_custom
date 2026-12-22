@@ -22,7 +22,6 @@ import psHomeGlyphUrl from '../../../../assets/glyphs/ps5-buttons-outline-white/
 import triangleGlyphUrl from '../../../../assets/glyphs/ps5-buttons-outline-white/svg/Triangle.svg';
 import dpadUpGlyphUrl from '../../../../assets/glyphs/ps5-buttons-outline-white/svg/D-Pad Up.svg';
 import dpadDownGlyphUrl from '../../../../assets/glyphs/ps5-buttons-outline-white/svg/D-Pad Down.svg';
-import kitsuneInputLogoUrl from '../assets/kitsune-input-logo.svg';
 import {
   HAPTICS_PRESETS,
   HAPTICS_STEP,
@@ -89,7 +88,6 @@ export interface UseOverviewPagesPropsParams {
   selectControlTab: (tab: ControlTab) => void;
   focusSettingsTarget: (target: SettingsFocusTarget) => void;
   focusNotificationSettings: (target: NotificationFocusTarget | 'all') => void;
-  setIsKitsuneBarInfoOpen: (open: boolean) => void;
   showDiagnostics: boolean;
   setShowDiagnostics: (show: boolean) => void;
   saveControllerProfile: () => void;
@@ -358,8 +356,6 @@ export function useOverviewPagesProps(p: UseOverviewPagesPropsParams) {
     selectedControllerProfile,
     selectControlTab: p.selectControlTab,
     setIsGameProfilesModalOpen: p.gameProfiles.setIsGameProfilesModalOpen,
-    setIsKitsuneBarInfoOpen: p.setIsKitsuneBarInfoOpen,
-    kitsuneInputLogoUrl,
     activeFeedbackTestUnavailable,
     runFeedbackTest: p.audioTesting.runFeedbackTest,
     testSpeakerUnavailable,
