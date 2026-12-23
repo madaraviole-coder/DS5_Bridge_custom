@@ -6,6 +6,7 @@ import type {
   ChordAssignment,
   ChordFunction,
   HostPersonaMode,
+  LightbarBatteryMode,
   MuteButtonMode,
   MuteKeyboardBehavior,
   PollingRateMode,
@@ -116,6 +117,12 @@ const api = {
   setSpeakerGainLevel: (value: number): Promise<BridgeSnapshot> => (
     ipcRenderer.invoke('bridge:setSpeakerGainLevel', value)
   ),
+  setSpeakerGainAutoEnabled: (value: boolean): Promise<BridgeSnapshot> => (
+    ipcRenderer.invoke('bridge:setSpeakerGainAutoEnabled', value)
+  ),
+  setHeadphonesOnlyEnabled: (value: boolean): Promise<BridgeSnapshot> => (
+    ipcRenderer.invoke('bridge:setHeadphonesOnlyEnabled', value)
+  ),
   selectBridge: (devicePath: string | null): Promise<BridgeSnapshot> => (
     ipcRenderer.invoke('bridge:selectBridge', devicePath)
   ),
@@ -157,12 +164,18 @@ const api = {
   setLightbarRestoreEnabled: (value: boolean): Promise<BridgeSnapshot> => (
     ipcRenderer.invoke('bridge:setLightbarRestoreEnabled', value)
   ),
+  setLightbarBatteryMode: (value: LightbarBatteryMode): Promise<BridgeSnapshot> => (
+    ipcRenderer.invoke('bridge:setLightbarBatteryMode', value)
+  ),
   setIdleDisconnectEnabled: (value: boolean): Promise<BridgeSnapshot> => ipcRenderer.invoke('bridge:setIdleDisconnectEnabled', value),
   setIdleDisconnectTimeoutMinutes: (value: number): Promise<BridgeSnapshot> => (
     ipcRenderer.invoke('bridge:setIdleDisconnectTimeoutMinutes', value)
   ),
   setUsbSuspendDisconnectEnabled: (value: boolean): Promise<BridgeSnapshot> => (
     ipcRenderer.invoke('bridge:setUsbSuspendDisconnectEnabled', value)
+  ),
+  setDockPowerOffEnabled: (value: boolean): Promise<BridgeSnapshot> => (
+    ipcRenderer.invoke('bridge:setDockPowerOffEnabled', value)
   ),
   setWakeOnConnectEnabled: (value: boolean): Promise<BridgeSnapshot> => (
     ipcRenderer.invoke('bridge:setWakeOnConnectEnabled', value)
@@ -178,6 +191,9 @@ const api = {
   ),
   setLaunchAtStartupEnabled: (value: boolean): Promise<BridgeSnapshot> => (
     ipcRenderer.invoke('bridge:setLaunchAtStartupEnabled', value)
+  ),
+  setStartHiddenEnabled: (value: boolean): Promise<BridgeSnapshot> => (
+    ipcRenderer.invoke('bridge:setStartHiddenEnabled', value)
   ),
   setShowBatteryPercentTrayIcon: (value: boolean): Promise<BridgeSnapshot> => (
     ipcRenderer.invoke('bridge:setShowBatteryPercentTrayIcon', value)

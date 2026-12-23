@@ -1,3 +1,4 @@
+import type { LightbarBatteryMode } from '../../shared/protocol';
 import type { BridgeApi } from '../../preload';
 import {
   ACK_RESULT,
@@ -263,6 +264,36 @@ export class MockBridgeApi implements BridgeApi {
   async setSpeakerVolume(value: number): Promise<BridgeSnapshot> {
     this.recordCall('setSpeakerVolume', value);
     this.snapshot.settings.speakerVolumePercent = value;
+    return this.getCurrentSnapshot();
+  }
+
+  async setSpeakerGainAutoEnabled(value: boolean): Promise<BridgeSnapshot> {
+    this.recordCall('setSpeakerGainAutoEnabled', value);
+    this.snapshot.settings.speakerGainAutoEnabled = value;
+    return this.getCurrentSnapshot();
+  }
+
+  async setHeadphonesOnlyEnabled(value: boolean): Promise<BridgeSnapshot> {
+    this.recordCall('setHeadphonesOnlyEnabled', value);
+    this.snapshot.settings.headphonesOnlyEnabled = value;
+    return this.getCurrentSnapshot();
+  }
+
+  async setLightbarBatteryMode(value: LightbarBatteryMode): Promise<BridgeSnapshot> {
+    this.recordCall('setLightbarBatteryMode', value);
+    this.snapshot.settings.lightbarBatteryMode = value;
+    return this.getCurrentSnapshot();
+  }
+
+  async setDockPowerOffEnabled(value: boolean): Promise<BridgeSnapshot> {
+    this.recordCall('setDockPowerOffEnabled', value);
+    this.snapshot.settings.dockPowerOffEnabled = value;
+    return this.getCurrentSnapshot();
+  }
+
+  async setStartHiddenEnabled(value: boolean): Promise<BridgeSnapshot> {
+    this.recordCall('setStartHiddenEnabled', value);
+    this.snapshot.settings.startHiddenEnabled = value;
     return this.getCurrentSnapshot();
   }
 

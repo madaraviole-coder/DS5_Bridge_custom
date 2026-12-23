@@ -1,3 +1,4 @@
+import type { LightbarBatteryMode } from '../shared/protocol';
 import type { BridgeApi } from '../preload';
 import {
   COMMAND_ID,
@@ -11,6 +12,7 @@ import {
   buildTouchpadZonePayload,
   buildTurboConfigPayload,
   hostPersonaModeValue,
+  lightbarBatteryModeValue,
   pollingRateModeValue,
   type AdaptiveTriggerPreviewEffect,
   type AudioReactiveHapticsConfig,
@@ -338,6 +340,53 @@ export class WebBridgeAdapter extends WebBridgeTransport implements BridgeApi {
     if (this.device?.opened) {
       await this.sendCommand(COMMAND_ID.SET_SPEAKER_VOLUME, value);
     }
+    saveWebSettings(this.settings);
+    this.emitSnapshot();
+    return this.snapshot;
+  }
+
+  async setSpeakerGainAutoEnabled(value: boolean): Promise<BridgeSnapshot> {
+    this.settings.speakerGainAutoEnabled = value;
+    if (this.device?.opened) {
+      await this.sendCommand(COMMAND_ID.SET_SPEAKER_GAIN_AUTO, value ? 1 : 0);
+    }
+    saveWebSettings(this.settings);
+    this.emitSnapshot();
+    return this.snapshot;
+  }
+
+  async setHeadphonesOnlyEnabled(value: boolean): Promise<BridgeSnapshot> {
+    this.settings.headphonesOnlyEnabled = value;
+    if (this.device?.opened) {
+      await this.sendCommand(COMMAND_ID.SET_HEADPHONES_ONLY, value ? 1 : 0);
+    }
+    saveWebSettings(this.settings);
+    this.emitSnapshot();
+    return this.snapshot;
+  }
+
+  async setLightbarBatteryMode(value: LightbarBatteryMode): Promise<BridgeSnapshot> {
+    this.settings.lightbarBatteryMode = value;
+    if (this.device?.opened) {
+      await this.sendCommand(COMMAND_ID.SET_LIGHTBAR_BATTERY_MODE, lightbarBatteryModeValue(this.settings.lightbarEnabled ? value : 'off'));
+    }
+    saveWebSettings(this.settings);
+    this.emitSnapshot();
+    return this.snapshot;
+  }
+
+  async setDockPowerOffEnabled(value: boolean): Promise<BridgeSnapshot> {
+    this.settings.dockPowerOffEnabled = value;
+    if (this.device?.opened) {
+      await this.sendCommand(COMMAND_ID.SET_DOCK_POWER_OFF_ENABLED, value ? 1 : 0);
+    }
+    saveWebSettings(this.settings);
+    this.emitSnapshot();
+    return this.snapshot;
+  }
+
+  async setStartHiddenEnabled(value: boolean): Promise<BridgeSnapshot> {
+    this.settings.startHiddenEnabled = value;
     saveWebSettings(this.settings);
     this.emitSnapshot();
     return this.snapshot;

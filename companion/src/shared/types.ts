@@ -11,6 +11,7 @@ import type {
   AudioStatusPayload,
   BridgePresetId,
   HostPersonaMode,
+  LightbarBatteryMode,
   AudioReactiveHapticsSource,
   AudioReactiveHapticsBassFocus,
   AudioReactiveHapticsMode,
@@ -56,6 +57,8 @@ export interface CompanionSettings {
   uiThemePreset: UiThemePreset;
   uiLocale: UiLocalePreference;
   launchAtStartupEnabled: boolean;
+  /** Every launch starts in the tray, not only Windows login starts; a second launch still shows the window. */
+  startHiddenEnabled: boolean;
   showBatteryPercentTrayIcon: boolean;
   /** The window's close button quits the app instead of hiding it to the tray. */
   closeButtonQuits: boolean;
@@ -80,6 +83,10 @@ export interface CompanionSettings {
   speakerEnabled: boolean;
   speakerVolumePercent: number;
   speakerGainLevel: number;
+  /** Games set the controller speaker's volume and preamp gain, as over USB; Speaker Gain is unused. */
+  speakerGainAutoEnabled: boolean;
+  /** With headphones in the controller, its built-in speaker stays silent; haptics are unaffected. */
+  headphonesOnlyEnabled: boolean;
   selectedBridgePath: string | null;
   /** The selected bridge's firmware ID once known; with the path, it keys that bridge's workspace. */
   selectedBridgeUniqueId: string | null;
@@ -102,6 +109,7 @@ export interface CompanionSettings {
   lightbarBrightnessPercent: number;
   lightbarOverrideEnabled: boolean;
   lightbarRestoreEnabled: boolean;
+  lightbarBatteryMode: LightbarBatteryMode;
   muteButtonMode: MuteButtonMode;
   muteKeyboardUsage: number;
   muteKeyboardModifiers: number;
@@ -113,6 +121,7 @@ export interface CompanionSettings {
   idleDisconnectEnabled: boolean;
   idleDisconnectTimeoutMinutes: number;
   usbSuspendDisconnectEnabled: boolean;
+  dockPowerOffEnabled: boolean;
   wakeOnConnectEnabled: boolean;
   sleepKeybindEnabled: boolean;
   speakerVolumeShortcutEnabled: boolean;
@@ -289,16 +298,17 @@ export type BridgeWorkspace = Pick<CompanionSettings,
   | 'classicRumbleEnabled' | 'classicRumbleGainPercent' | 'classicRumbleV1Enabled'
   | 'adaptiveTriggersEnabled' | 'triggerEffectIntensityPercent' | 'triggerTestMode'
   | 'speakerEnabled' | 'speakerVolumePercent' | 'speakerGainLevel'
+  | 'speakerGainAutoEnabled' | 'headphonesOnlyEnabled'
   | 'micVolumePercent' | 'micMuted'
   | 'audioReactiveHapticsEnabled' | 'audioReactiveHapticsSource' | 'audioReactiveHapticsMode'
   | 'audioReactiveHapticsGainPercent' | 'audioReactiveHapticsBassFocus' | 'audioReactiveHapticsResponse'
   | 'audioReactiveHapticsAttack' | 'audioReactiveHapticsRelease'
   | 'lightbarEnabled' | 'lightbarColor' | 'lightbarBrightnessPercent'
-  | 'lightbarOverrideEnabled' | 'lightbarRestoreEnabled'
+  | 'lightbarOverrideEnabled' | 'lightbarRestoreEnabled' | 'lightbarBatteryMode'
   | 'muteButtonMode' | 'muteKeyboardUsage' | 'muteKeyboardModifiers' | 'muteKeyboardBehavior'
   | 'muteKeyboardChordStarterEnabled' | 'edgeProfileSwitchingBlocked'
   | 'ledEnabled' | 'playerLedEnabled' | 'idleDisconnectEnabled' | 'idleDisconnectTimeoutMinutes'
-  | 'usbSuspendDisconnectEnabled' | 'wakeOnConnectEnabled'
+  | 'usbSuspendDisconnectEnabled' | 'dockPowerOffEnabled' | 'wakeOnConnectEnabled'
   | 'sleepKeybindEnabled' | 'speakerVolumeShortcutEnabled'
   | 'pollingRateMode' | 'hostPersonaMode' | 'duplexMicEnabled' | 'controllerPowerSavingEnabled'
   | 'controllerBindings'

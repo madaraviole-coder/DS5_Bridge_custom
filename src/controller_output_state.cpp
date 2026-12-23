@@ -311,7 +311,6 @@ void controller_output_state_apply_host_payload(uint8_t const *data, uint8_t len
     const uint8_t copy_len = len > sizeof(state_data) ? sizeof(state_data) : len;
     uint8_t update[kAudioStateSnapshotSize]{};
     std::memcpy(update, data, copy_len);
-    controller_output_state_record_host_lightbar(update, copy_len);
 
     if (payload_uses_classic_rumble(update, copy_len)) {
         const uint8_t rumble_flags = static_cast<uint8_t>(
@@ -582,6 +581,12 @@ void controller_output_state_set_raw_lightbar(uint8_t red, uint8_t green, uint8_
     state_data[kLightbarRedOffset] = red;
     state_data[kLightbarGreenOffset] = green;
     state_data[kLightbarBlueOffset] = blue;
+}
+
+void controller_output_state_copy_lightbar_color(uint8_t &red, uint8_t &green, uint8_t &blue) {
+    red = state_data[kLightbarRedOffset];
+    green = state_data[kLightbarGreenOffset];
+    blue = state_data[kLightbarBlueOffset];
 }
 
 void controller_output_state_set_player_led_enabled(bool enabled) {

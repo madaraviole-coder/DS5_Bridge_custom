@@ -791,6 +791,10 @@ void output_state_host_lightbar_is_recorded_and_retrieved() {
     payload[kLightbarBlueOffset] = 0x56;
 
     controller_output_state_record_host_lightbar(payload.data(), static_cast<uint16_t>(payload.size()));
+    EXPECT_TRUE(controller_output_policy_scale_host_lightbar_payload(
+        payload.data(), static_cast<uint16_t>(payload.size()), 50
+    ));
+    controller_output_state_apply_host_payload(payload.data(), static_cast<uint8_t>(payload.size()));
 
     EXPECT_TRUE(controller_output_state_has_host_lightbar());
     uint8_t r = 0, g = 0, b = 0, brightness = 0;
