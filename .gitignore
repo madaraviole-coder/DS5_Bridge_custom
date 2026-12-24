@@ -22,3 +22,4 @@ tools/**/obj
 .trae/
 ai-notes/
 companion-rust/
+/lib/WDL/
