@@ -148,20 +148,6 @@ describe('renderer behavior guards', () => {
     );
   });
 
-  it('advertises Kitsune Input with a dismissible titlebar promotion', () => {
-    // The banner, dialog, dismissal, and one-time launch offer are rendered in
-    // features/kitsune-promotion/KitsunePromotion.rendered.test.tsx.
-    const promotionSource = featureSource('kitsune-promotion/KitsuneInputPromotionDialog.tsx');
-    for (const retiredCopy of ['Shape every movement.', 'Ready when you play.', 'Features exclusive to Kitsune Input', '<span>01</span>']) {
-      expect(promotionSource).not.toContain(retiredCopy);
-    }
-    const links = featureSource('kitsune-promotion/links.ts');
-    expect(links).toContain("KITSUNE_INPUT_URL = 'https://kitsuneinput.com/';");
-    expect(links).toContain("KITSUNE_INPUT_PURCHASE_URL = 'https://ko-fi.com/s/d1f0a3b26f';");
-    expect(links).toContain("KITSUNE_INPUT_POPUP_URL = 'https://kitsuneinput.com/?src=ds5-popup';");
-    expect(links).toContain("KITSUNE_INPUT_POPUP_PURCHASE_URL = 'https://kitsuneinput.com/buy?src=ds5-popup';");
-  });
-
   // Trigger Lab enablement and restore are rendered in
   // features/adaptive-triggers/AdaptiveTriggersPage.rendered.test.tsx.
 

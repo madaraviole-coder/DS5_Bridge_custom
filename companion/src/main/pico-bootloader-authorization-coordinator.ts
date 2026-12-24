@@ -1,9 +1,7 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { bridgeBootloaderPayload, enterBridgeBootloader, workflowCallback } from './bridge-core';
 import {
-  ACK_RESULT,
-  BOOTLOADER_AUTHORIZATION_PROTOCOL_MINOR,
   COMMAND_ID,
-  PROTOCOL_MAJOR,
   REPORT_ID,
   REPORT_LENGTH,
   parseBootloaderAuthorizationReport,
@@ -23,10 +21,6 @@ import type {
 // computer's enrolled key (an HMAC over a fresh single-use bridge challenge)
 // and a random eight-button sequence entered on the connected controller, so
 // no other program on the PC can put the bridge into flash mode on its own.
-
-// Must match kAuthDomain in src/bootloader_maintenance.cpp.
-const AUTH_DOMAIN = Buffer.from('DS5BRIDGE-BOOT1\0', 'ascii');
-const CONFIRMATION_POLL_MS = 200;
 
 export interface PicoBootloaderAuthorizationCommandOptions {
   throwOnCommandError?: boolean;
@@ -55,160 +49,115 @@ export class PicoBootloaderAuthorizationCoordinator {
   constructor(private readonly ports: PicoBootloaderAuthorizationPorts) {}
 
   async enter(): Promise<void> {
-    const version = this.ports.store ? await this.ports.firmwareProtocolVersion() : null;
-    if (!version || version.major !== PROTOCOL_MAJOR
-      || version.minor < BOOTLOADER_AUTHORIZATION_PROTOCOL_MINOR) {
-      // Older firmware only knows the plain command; it must stay reachable
-      // so those bridges can be updated to the authenticated firmware.
-      await this.ports.sendCommand(COMMAND_ID.ENTER_BOOTLOADER, 0, { allowAckTransportLoss: true });
-      return;
-    }
-    await this.enterAuthenticated();
-  }
-
-  private async enterAuthenticated(): Promise<void> {
-    const identity = parseDeviceIdentityReport(
-      await this.ports.readFeatureReport(REPORT_ID.DEVICE_IDENTITY, REPORT_LENGTH)
-    );
-    if (!identity.bridgeId) throw new Error('The Pico did not provide its unique hardware ID.');
-    const bridgeUniqueId = identity.bridgeId;
-    let authorization = await this.readAuthorizationReport();
-    let key = this.ports.store!.get(bridgeUniqueId);
-    if (!key || !authorization.authorized || !keyIdsEqual(key.keyId, authorization.keyId)) {
-      key = await this.enroll(bridgeUniqueId);
-      authorization = await this.readAuthorizationReport();
-      if (!authorization.authorized || !keyIdsEqual(key.keyId, authorization.keyId)) {
-        throw new Error('The Pico did not retain the new bootloader authorization.');
+    let bridgeId = '';
+    let key: BootloaderAuthorizationKeyRecord | null = null;
+    let challenge: BootloaderAuthorizationPayload | null = null;
+    const readAuthorization = async () => {
+      const report = await this.readAuthorizationReport();
+      return {
+        authorizedForHost: Boolean(key && report.authorized && keyIdsEqual(key.keyId, report.keyId)),
+        enrollmentPending: report.enrollmentPending,
+        enrollmentPhysicallyConfirmed: report.enrollmentPhysicallyConfirmed,
+        bootloaderEntryConfirmationPending: report.bootloaderEntryConfirmationPending,
+        bootloaderEntryPhysicallyConfirmed: report.bootloaderEntryPhysicallyConfirmed,
+        confirmationRemainingMs: report.confirmationRemainingMs,
+        confirmationSequence: report.confirmationSequence,
+        confirmationProgress: report.confirmationProgress,
+        confirmationMistakes: report.confirmationMistakes
+      };
+    };
+    await enterBridgeBootloader(workflowCallback(async (operation, data) => {
+      switch (operation) {
+        case 'version':
+          return this.ports.store ? this.ports.firmwareProtocolVersion() : null;
+        case 'enterLegacy':
+          return this.ports.sendCommand(COMMAND_ID.ENTER_BOOTLOADER, 0, { allowAckTransportLoss: true });
+        case 'selectAuthorization': {
+          const identity = parseDeviceIdentityReport(
+            await this.ports.readFeatureReport(REPORT_ID.DEVICE_IDENTITY, REPORT_LENGTH)
+          );
+          if (!identity.bridgeId) throw new Error('The Pico did not provide its unique hardware ID.');
+          bridgeId = identity.bridgeId;
+          const authorization = await this.readAuthorizationReport();
+          key = this.ports.store!.get(bridgeId);
+          return {
+            authorizedForHost: Boolean(key && authorization.authorized && keyIdsEqual(key.keyId, authorization.keyId)),
+            bootloaderEntryPhysicallyConfirmed: authorization.bootloaderEntryPhysicallyConfirmed
+          };
+        }
+        case 'readAuthorization':
+          return readAuthorization();
+        case 'enrollBegin': {
+          key = { keyId: Array.from(randomBytes(4)), secret: randomBytes(32) };
+          const payload = Buffer.concat([Buffer.from(key.keyId), key.secret]);
+          try {
+            return await this.ports.sendCommand(COMMAND_ID.BOOTLOADER_AUTH_ENROLL_BEGIN, 0, {
+              extraPayload: payload, throwOnCommandError: false
+            });
+          } finally {
+            payload.fill(0);
+          }
+        }
+        case 'enrollCommit':
+          return this.ports.sendCommand(COMMAND_ID.BOOTLOADER_AUTH_ENROLL_COMMIT, 0, { throwOnCommandError: false });
+        case 'saveKey':
+          try {
+            this.ports.store!.set(bridgeId, key!);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new Error('The Pico accepted the new authorization, but this computer could not save it (' + reason + '). Try again to enroll this computer.');
+          }
+          return;
+        case 'requestChallenge':
+          return this.ports.sendCommand(COMMAND_ID.BOOTLOADER_AUTH_CHALLENGE, 0, { throwOnCommandError: false });
+        case 'selectChallenge':
+          challenge = await this.readAuthorizationReport();
+          return {
+            active: challenge.challengeActive,
+            remainingMs: challenge.challengeRemainingMs,
+            keyMatches: Boolean(key && keyIdsEqual(key.keyId, challenge.keyId))
+          };
+        case 'entryBegin':
+          return this.sendAuthenticatedCommand(bridgeId, key!, challenge!, COMMAND_ID.BOOTLOADER_AUTH_PHYSICAL_BEGIN, {
+            throwOnCommandError: false
+          });
+        case 'enterAuthenticated':
+          return this.sendAuthenticatedCommand(bridgeId, key!, challenge!, COMMAND_ID.ENTER_BOOTLOADER, {
+            allowAckTransportLoss: true, throwOnCommandError: false
+          });
+        case 'cancel':
+          return this.ports.sendCommand(COMMAND_ID.BOOTLOADER_AUTH_CONFIRMATION_CANCEL, 0, { throwOnCommandError: false });
+        case 'show':
+          return this.ports.showConfirmation(data as BootloaderConfirmationPresentation);
+        case 'hide':
+          return this.ports.hideConfirmation();
+        case 'isCancelled':
+          return this.ports.confirmationCancelled();
+        case 'delay':
+          return this.ports.delay(data as number);
+        case 'now':
+          return this.ports.now();
+        default:
+          throw new Error('Unknown bootloader operation.');
       }
-    }
-
-    if (!authorization.bootloaderEntryPhysicallyConfirmed) {
-      await this.confirmPhysicalBootloaderEntry(bridgeUniqueId, key);
-    }
-    const ack = await this.sendAuthenticatedCommand(bridgeUniqueId, key, COMMAND_ID.ENTER_BOOTLOADER, {
-      allowAckTransportLoss: true,
-      throwOnCommandError: false
-    });
-    if (ack.resultCode !== ACK_RESULT.OK) {
-      throw new Error('The Pico refused UF2 mode. Start again and enter the displayed sequence on the controller.');
-    }
+    }, () => true));
   }
 
   private async sendAuthenticatedCommand(
     bridgeUniqueId: string,
     key: BootloaderAuthorizationKeyRecord,
+    challenge: BootloaderAuthorizationPayload,
     commandId: number,
     options: PicoBootloaderAuthorizationCommandOptions = {}
   ): Promise<BridgeAckPayload> {
-    const challengeAck = await this.ports.sendCommand(COMMAND_ID.BOOTLOADER_AUTH_CHALLENGE, 0, {
-      throwOnCommandError: false
-    });
-    if (challengeAck.resultCode === ACK_RESULT.ERR_BUSY) {
-      throw new Error('The Pico paused bootloader authorization after repeated failures. Wait 30 seconds, then try again.');
-    }
-    const challenge = await this.readAuthorizationReport();
-    if (!challenge.challengeActive || challenge.challengeRemainingMs === 0
-      || !keyIdsEqual(key.keyId, challenge.keyId)) {
-      throw new Error('The Pico did not issue a usable bootloader authorization challenge.');
-    }
-    // domain(16) | board id(8) | nonce(16) | challenge id(4) | command(1) | key id(4)
-    const message = Buffer.alloc(49);
-    AUTH_DOMAIN.copy(message);
-    Buffer.from(bridgeUniqueId, 'hex').copy(message, 16);
-    Buffer.from(challenge.nonce).copy(message, 24);
-    message.writeUInt32LE(challenge.challengeId >>> 0, 40);
-    message[44] = commandId;
-    Buffer.from(key.keyId).copy(message, 45);
-    const payload = Buffer.alloc(40);
-    Buffer.from(key.keyId).copy(payload);
-    payload.writeUInt32LE(challenge.challengeId >>> 0, 4);
-    createHmac('sha256', key.secret).update(message).digest().copy(payload, 8);
-    return this.ports.sendCommand(commandId, 0, { ...options, extraPayload: payload });
-  }
-
-  private async confirmPhysicalBootloaderEntry(
-    bridgeUniqueId: string,
-    key: BootloaderAuthorizationKeyRecord
-  ): Promise<void> {
-    const beginAck = await this.sendAuthenticatedCommand(
-      bridgeUniqueId,
-      key,
-      COMMAND_ID.BOOTLOADER_AUTH_PHYSICAL_BEGIN,
-      { throwOnCommandError: false }
+    const payload = bridgeBootloaderPayload(
+      key.secret, Buffer.from(bridgeUniqueId, 'hex'), Buffer.from(challenge.nonce),
+      Buffer.from(key.keyId), challenge.challengeId, commandId
     );
-    this.assertPhysicalConfirmationStarted(beginAck);
-    await this.awaitConfirmation('bootloader-entry', (report) => ({
-      pending: report.bootloaderEntryConfirmationPending,
-      confirmed: report.bootloaderEntryPhysicallyConfirmed
-    }));
-  }
-
-  private async enroll(bridgeUniqueId: string): Promise<BootloaderAuthorizationKeyRecord> {
-    const key = { keyId: Array.from(randomBytes(4)), secret: randomBytes(32) };
-    const beginAck = await this.ports.sendCommand(COMMAND_ID.BOOTLOADER_AUTH_ENROLL_BEGIN, 0, {
-      extraPayload: Buffer.concat([Buffer.from(key.keyId), key.secret]),
-      throwOnCommandError: false
-    });
-    this.assertPhysicalConfirmationStarted(beginAck);
-    await this.awaitConfirmation('enrollment', (report) => ({
-      pending: report.enrollmentPending,
-      confirmed: report.enrollmentPhysicallyConfirmed
-    }));
-    const ack = await this.ports.sendCommand(COMMAND_ID.BOOTLOADER_AUTH_ENROLL_COMMIT, 0, {
-      throwOnCommandError: false
-    });
-    if (ack.resultCode !== ACK_RESULT.OK) {
-      await this.cancelPhysicalConfirmation();
-      const reason = ack.resultCode === ACK_RESULT.ERR_UNAUTHORIZED
-        ? 'the confirmation window expired'
-        : 'the Pico could not save it';
-      throw new Error(`Pico bootloader authorization failed: ${reason}.`);
-    }
     try {
-      this.ports.store!.set(bridgeUniqueId, key);
-    } catch (error) {
-      // The bridge already holds the new key; without it here, the next
-      // attempt finds no usable key and enrolls again.
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`The Pico accepted the new authorization, but this computer could not save it (${reason}). Try again to enroll this computer.`);
-    }
-    return key;
-  }
-
-  // Shows the sequence and waits for the controller to enter it. Cancels the
-  // firmware's confirmation if anything but success ends the wait.
-  private async awaitConfirmation(
-    purpose: BootloaderConfirmationPresentation['purpose'],
-    state: (report: BootloaderAuthorizationPayload) => { pending: boolean; confirmed: boolean }
-  ): Promise<void> {
-    let confirmed = false;
-    try {
-      let report = await this.readAuthorizationReport();
-      if (!state(report).pending || report.confirmationRemainingMs === 0) {
-        throw new Error('The Pico did not start the controller confirmation.');
-      }
-      const expiresAtUnixMs = this.ports.now() + report.confirmationRemainingMs;
-      this.ports.showConfirmation(presentation(purpose, report, expiresAtUnixMs));
-      while (this.ports.now() < expiresAtUnixMs) {
-        if (this.ports.confirmationCancelled()) {
-          throw new Error('Pico UF2 mode was cancelled.');
-        }
-        if (state(report).confirmed) {
-          confirmed = true;
-          return;
-        }
-        await this.ports.delay(CONFIRMATION_POLL_MS);
-        report = await this.readAuthorizationReport();
-        const current = state(report);
-        if (!current.pending && !current.confirmed) {
-          throw new Error('The confirmation stopped because the controller disconnected or the time ran out.');
-        }
-        this.ports.showConfirmation(presentation(purpose, report, expiresAtUnixMs));
-      }
-      throw new Error('The confirmation timed out. Start again and enter the displayed eight-button sequence on the controller.');
+      return await this.ports.sendCommand(commandId, 0, { ...options, extraPayload: payload });
     } finally {
-      this.ports.hideConfirmation();
-      if (!confirmed) await this.cancelPhysicalConfirmation();
+      payload.fill(0);
     }
   }
 
@@ -218,40 +167,6 @@ export class PicoBootloaderAuthorizationCoordinator {
     );
   }
 
-  private async cancelPhysicalConfirmation(): Promise<void> {
-    try {
-      await this.ports.sendCommand(COMMAND_ID.BOOTLOADER_AUTH_CONFIRMATION_CANCEL, 0, {
-        throwOnCommandError: false
-      });
-    } catch {
-      // A controller or USB disconnect also clears the confirmation in firmware.
-    }
-  }
-
-  private assertPhysicalConfirmationStarted(ack: BridgeAckPayload): void {
-    if (ack.resultCode === ACK_RESULT.OK) return;
-    if (ack.resultCode === ACK_RESULT.ERR_NOT_CONNECTED || ack.resultCode === ACK_RESULT.ERR_INVALID_VALUE) {
-      throw new Error('Connect a controller to this Pico to confirm UF2 mode, or hold BOOTSEL while plugging the Pico in.');
-    }
-    if (ack.resultCode === ACK_RESULT.ERR_BUSY) {
-      throw new Error('Pico bootloader authorization is busy. Try again in a moment.');
-    }
-    throw new Error('The Pico refused to start the controller confirmation.');
-  }
-}
-
-function presentation(
-  purpose: BootloaderConfirmationPresentation['purpose'],
-  report: BootloaderAuthorizationPayload,
-  expiresAtUnixMs: number
-): BootloaderConfirmationPresentation {
-  return {
-    purpose,
-    sequence: [...report.confirmationSequence],
-    progress: report.confirmationProgress,
-    mistakes: report.confirmationMistakes,
-    expiresAtUnixMs
-  };
 }
 
 function keyIdsEqual(left: ArrayLike<number>, right: ArrayLike<number>): boolean {

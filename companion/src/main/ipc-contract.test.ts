@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { companionIpcChannels, dispatchCompanionIpc } from './bridge-core';
 
 const preloadSource = readFileSync(new URL('../preload.ts', import.meta.url), 'utf8');
 const mainSource = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
@@ -34,11 +35,25 @@ function duplicateValues(values: string[]): string[] {
 describe('IPC contract', () => {
   it('keeps every preload invoke channel backed by exactly one main handler', () => {
     const preloadChannels = matches(preloadSource, /ipcRenderer\.invoke\('([^']+)'/g);
-    const mainChannels = matches(mainSource, /ipcMain\.handle\('([^']+)'/g);
+    const mainChannels = companionIpcChannels();
+    expect(mainSource).toContain('for (const channel of companionIpcChannels())');
+    expect(mainSource).toContain('ipcMain.handle(channel,');
 
     expect(duplicateValues(preloadChannels)).toEqual([]);
     expect(duplicateValues(mainChannels)).toEqual([]);
     expect(uniqueSorted(preloadChannels)).toEqual(uniqueSorted(mainChannels));
+  });
+
+  it('dispatches the original typed arguments and enforces the native channel allowlist', async () => {
+    const profile = { name: 'Test', executableName: 'sample.exe' };
+    const saveGameProfile = vi.fn(async (input) => input);
+    const getVersion = vi.fn(() => '2.1.0');
+    const service = { saveGameProfile };
+    const host = { 'app:getVersion': getVersion };
+    await expect(dispatchCompanionIpc('bridge:saveGameProfile', service, host, [profile, 'extra'])).resolves.toBe(profile);
+    expect(saveGameProfile).toHaveBeenCalledWith(profile);
+    expect(dispatchCompanionIpc('app:getVersion', service, host, [])).toBe('2.1.0');
+    expect(() => dispatchCompanionIpc('bridge:unknown', service, host, [])).toThrow('Unknown companion IPC channel');
   });
 
   it('returns unsubscribe functions for renderer event subscriptions', () => {
@@ -55,10 +70,6 @@ describe('IPC contract', () => {
     expect(mainSource).toContain('/^https:\\/\\/ko-fi\\.com\\/s\\/d1f0a3b26f\\/?$/i.test(url)');
     expect(mainSource).toContain('/^https:\\/\\/github\\.com\\/SundayMoments\\/?$/i.test(url)');
     expect(mainSource).toContain('/^https:\\/\\/discord\\.gg\\/By5jhh73wr\\/?$/i.test(url)');
-    expect(mainSource).toContain('/^https:\\/\\/kitsuneinput\\.com\\/?$/i.test(url)');
-    // The Kitsune Input prompts' tagged links.
-    expect(mainSource).toContain('/^https:\\/\\/kitsuneinput\\.com\\/\\?src=ds5-popup$/i.test(url)');
-    expect(mainSource).toContain('/^https:\\/\\/kitsuneinput\\.com\\/buy\\?src=ds5-popup$/i.test(url)');
   });
 
   it('maps chord keyboard shortcuts to Windows virtual-key codes', () => {
@@ -79,9 +90,9 @@ describe('IPC contract', () => {
     expect(preloadSource).toContain("ipcRenderer.invoke('bridge:mountPicoBootloader')");
     expect(preloadSource).toContain("ipcRenderer.invoke('bridge:flashPicoFirmware')");
     expect(preloadSource).toContain("ipcRenderer.invoke('bridge:nukePicoFlash')");
-    expect(mainSource).toContain("ipcMain.handle('bridge:mountPicoBootloader'");
-    expect(mainSource).toContain("ipcMain.handle('bridge:flashPicoFirmware'");
-    expect(mainSource).toContain("ipcMain.handle('bridge:nukePicoFlash'");
+    expect(companionIpcChannels()).toContain('bridge:mountPicoBootloader');
+    expect(companionIpcChannels()).toContain('bridge:flashPicoFirmware');
+    expect(companionIpcChannels()).toContain('bridge:nukePicoFlash');
     expect(mainSource).toContain('function picoFirmwareErrorMessage(error: unknown): string');
     expect(mainSource).toContain('function runPicoFirmwareIpcAction(');
     expect(mainSource).toContain("return 'No companion bridge is connected. Connect the companion bridge, then try again.';");
@@ -89,7 +100,7 @@ describe('IPC contract', () => {
     expect(bridgeServiceSource).toContain('new PicoBootloaderAuthorizationCoordinator(');
     expect(bootloaderCoordinatorSource).toContain('COMMAND_ID.ENTER_BOOTLOADER');
     expect(preloadSource).toContain("ipcRenderer.invoke('bridge:cancelBootloaderConfirmation')");
-    expect(mainSource).toContain("ipcMain.handle('bridge:cancelBootloaderConfirmation'");
+    expect(companionIpcChannels()).toContain('bridge:cancelBootloaderConfirmation');
     expect(mainSource).toContain("new BootloaderAuthorizationStore(app.getPath('userData'), safeStorage)");
   });
 
@@ -99,7 +110,8 @@ describe('IPC contract', () => {
       'setWakeOnLanEnabled', 'forgetWakeOnLan', 'cancelWakeOnLan'
     ]) {
       expect(preloadSource).toContain(`ipcRenderer.invoke('bridge:${channel}'`);
-      expect(mainSource).toMatch(new RegExp(`ipcMain\\.handle\\('bridge:${channel}', [^\\n]*wakeOnLanResult`));
+      expect(companionIpcChannels()).toContain(`bridge:${channel}`);
+      expect(mainSource).toMatch(new RegExp(`"bridge:${channel}": [^\n]*wakeOnLanResult`));
     }
     // The sandboxed preload may only require electron.
     expect(preloadSource).not.toMatch(/^import (?!type)[^;]*from '\.\/shared/m);
@@ -111,9 +123,9 @@ describe('IPC contract', () => {
     expect(preloadSource).toContain(
       "ipcRenderer.invoke('bridge:forgetControllerPairing', bluetoothAddress)"
     );
-    expect(mainSource).toContain("ipcMain.handle('bridge:requestControllerScan'");
-    expect(mainSource).toContain("ipcMain.handle('bridge:forgetControllerPairings'");
-    expect(mainSource).toContain("ipcMain.handle('bridge:forgetControllerPairing'");
+    expect(companionIpcChannels()).toContain('bridge:requestControllerScan');
+    expect(companionIpcChannels()).toContain('bridge:forgetControllerPairings');
+    expect(companionIpcChannels()).toContain('bridge:forgetControllerPairing');
     expect(bridgeServiceSource).toContain('async requestControllerScan(): Promise<BridgeSnapshot>');
     expect(bridgeServiceSource).toContain('async forgetControllerPairings(): Promise<BridgeSnapshot>');
     expect(bridgeServiceSource).toContain(
@@ -147,7 +159,7 @@ describe('IPC contract', () => {
 
   it('exposes the battery percentage tray icon preference', () => {
     expect(preloadSource).toContain("ipcRenderer.invoke('bridge:setShowBatteryPercentTrayIcon', value)");
-    expect(mainSource).toContain("ipcMain.handle('bridge:setShowBatteryPercentTrayIcon'");
+    expect(companionIpcChannels()).toContain('bridge:setShowBatteryPercentTrayIcon');
     expect(bridgeServiceSource).toContain('setShowBatteryPercentTrayIcon(enabled: boolean): BridgeSnapshot');
     expect(mainSource).toContain('function batteryTrayIcon(');
     expect(mainSource).toContain('snapshot.settings.showBatteryPercentTrayIcon');
@@ -159,7 +171,7 @@ describe('IPC contract', () => {
 
   it('exposes the wake-on-connect preference', () => {
     expect(preloadSource).toContain("ipcRenderer.invoke('bridge:setWakeOnConnectEnabled', value)");
-    expect(mainSource).toContain("ipcMain.handle('bridge:setWakeOnConnectEnabled'");
+    expect(companionIpcChannels()).toContain('bridge:setWakeOnConnectEnabled');
     expect(bridgeServiceSource).toContain('setWakeOnConnectEnabled(enabled: boolean): Promise<BridgeSnapshot>');
   });
 });

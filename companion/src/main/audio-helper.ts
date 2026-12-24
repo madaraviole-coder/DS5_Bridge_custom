@@ -1,7 +1,8 @@
-import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { spawnBridgeHelper as spawn, type RustHelperProcessAdapter } from './rust-helper-process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { resolveBridgeDeviceHelperPath } from './bridge-device-helper';
 import { CompanionDebugConfig, DEBUG_ENV } from './debug-config';
 import type {
   AudioReactiveHapticsSource,
@@ -51,28 +52,11 @@ const HELPER_RECORDING_STARTED_MESSAGE = 'status: recording-started';
 const HELPER_CAPTURE_UNAVAILABLE_PREFIX = 'status: capture-unavailable';
 const HELPER_START_TIMEOUT_MS = 8000;
 const HELPER_TEST_TONE_TIMEOUT_MS = 10000;
-const HELPER_COMMAND_TIMEOUT_MS = 2500;
 const HELPER_ENDPOINT_ENUMERATION_TIMEOUT_MS = 8000;
 const HELPER_SESSION_MONITOR_START_TIMEOUT_MS = 3000;
 const HELPER_SESSION_MONITOR_STOP_TIMEOUT_MS = 500;
 const HELPER_STDERR_MAX_CHARS = 8192;
-const HELPER_RELATIVE_PATH = path.join('native', 'AudioHelper', 'AudioHelper.exe');
 const HELPER_TEST_AUDIO_FILE = 'test-speaker-tone-silence-tail.mp3';
-
-const DEV_HELPER_RELATIVE_PATH = path.join(
-  'native',
-  'AudioHelper',
-  'bin',
-  'publish',
-  'win-x64',
-  'AudioHelper.exe'
-);
-
-export type AudioHelperCommand = {
-  command: string;
-  args: string[];
-  label: string;
-};
 
 function normalizeBridgePersonaMode(mode: HostPersonaMode): HostPersonaMode {
   if (mode === 'dualsense-edge' || mode === 'xbox' || mode === 'ds4') {
@@ -134,20 +118,15 @@ export interface BridgeCensus {
   hidDevices: BridgeCensusHidDevice[];
 }
 
-export async function listBridges(): Promise<BridgeCensus> {
-  const result = await runAudioHelperCommand(['--list-bridges']);
-  return parseBridgeCensus(result.stdout);
-}
-
 /**
- * Reads one census line from the audio helper. Bridge rows keep their exact
+ * Reads one census line from the device helper. Bridge rows keep their exact
  * path, once each, with a lower-case container ID. Throws unless the text is
  * a census, so a helper that answers with anything else is noticed.
  */
 export function parseBridgeCensus(text: string): BridgeCensus {
   const parsed = JSON.parse(text) as { bridges?: unknown; hidDevices?: unknown } | null;
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.bridges)) {
-    throw new Error('The audio helper did not return a bridge census.');
+    throw new Error('The device helper did not return a bridge census.');
   }
   const seenPaths = new Set<string>();
   const bridges: BridgeCensusEntry[] = [];
@@ -175,7 +154,7 @@ export function parseBridgeCensus(text: string): BridgeCensus {
 }
 
 export class SystemAudioHapticsEngine extends EventEmitter {
-  private process: ChildProcessWithoutNullStreams | null = null;
+  private process: RustHelperProcessAdapter | null = null;
   private starting: Promise<void> | null = null;
   private activeHostPersonaMode: HostPersonaMode = 'dualsense';
   private activeBridgeTargetKey = '';
@@ -280,11 +259,12 @@ export class SystemAudioHapticsEngine extends EventEmitter {
   }
 
   private async startInternal(config: SystemAudioHapticsConfig, hostPersonaMode: HostPersonaMode): Promise<void> {
-    const helperPath = resolveHelperPath();
+    const helperPath = resolveBridgeDeviceHelperPath();
     this.activeConfig = config;
     this.activeHostPersonaMode = hostPersonaMode;
     this.activeBridgeTargetKey = bridgeTargetKey();
     const args = [
+      '--audio-haptics',
       ...bridgePersonaArgs(hostPersonaMode),
       ...bridgeTargetArgs(),
       '--source',
@@ -340,9 +320,9 @@ export class SystemAudioHapticsEngine extends EventEmitter {
 }
 
 export class AudioHapticsSessionMonitor extends EventEmitter {
-  private process: ChildProcessWithoutNullStreams | null = null;
+  private process: RustHelperProcessAdapter | null = null;
   private starting: Promise<void> | null = null;
-  private readonly stoppingHelpers = new WeakSet<ChildProcessWithoutNullStreams>();
+  private readonly stoppingHelpers = new WeakSet<RustHelperProcessAdapter>();
   private stdoutBuffer = '';
   private stderrBuffer = '';
   private sessions: AudioHapticsSession[] = [];
@@ -409,7 +389,7 @@ export class AudioHapticsSessionMonitor extends EventEmitter {
   }
 
   private async startInternal(): Promise<void> {
-    const helperPath = resolveHelperPath();
+    const helperPath = resolveBridgeDeviceHelperPath();
     const helper = spawn(helperPath, ['--monitor-audio-sessions'], {
       env: buildSystemAudioHapticsHelperEnv(),
       windowsHide: true,
@@ -713,28 +693,11 @@ function buildSystemAudioHapticsHelperEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-async function runAudioHelperCommand(
+function runAudioHelperCommand(
   args: string[],
-  timeoutMs = HELPER_COMMAND_TIMEOUT_MS
+  timeoutMs = HELPER_ENDPOINT_ENUMERATION_TIMEOUT_MS
 ): Promise<{ stdout: string; stderr: string }> {
-  const commands = resolveAudioHelperCommands(args);
-  let lastError: Error | null = null;
-  for (const command of commands) {
-    try {
-      return await runAudioHelperCommandOnce(command.command, command.args, timeoutMs);
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-    }
-  }
-  throw lastError ?? new Error('Audio helper command failed.');
-}
-
-function runAudioHelperCommandOnce(
-  command: string,
-  args: string[],
-  timeoutMs: number
-): Promise<{ stdout: string; stderr: string }> {
-  const helper = spawn(command, args, {
+  const helper = spawn(resolveBridgeDeviceHelperPath(), args, {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -802,7 +765,7 @@ function parseDefaultRenderEndpointStatus(stdout: string): DefaultRenderEndpoint
 }
 
 async function waitForHelperRecordingStarted(
-  helper: ChildProcessWithoutNullStreams,
+  helper: RustHelperProcessAdapter,
   onStatus: (line: string) => void
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
@@ -866,7 +829,7 @@ export async function playBridgeSpeakerTestTone(
   speakerVolumePercent = 100,
   hostPersonaMode: HostPersonaMode = 'dualsense'
 ): Promise<void> {
-  const helperPath = resolveHelperPath();
+  const helperPath = resolveBridgeDeviceHelperPath();
   const testAudioPath = resolveHelperTestAudioPath(helperPath);
   const helper = spawn(helperPath, [
     '--play-test-tone',
@@ -925,7 +888,7 @@ export async function playBridgeHapticsTestPattern(
   hapticsGainPercent = 100,
   hostPersonaMode: HostPersonaMode = 'dualsense'
 ): Promise<void> {
-  const helperPath = resolveHelperPath();
+  const helperPath = resolveBridgeDeviceHelperPath();
   const helper = spawn(helperPath, [
     '--play-test-haptics',
     ...bridgePersonaArgs(hostPersonaMode),
@@ -995,7 +958,7 @@ export async function setDefaultRenderBridgeEndpoint(mode: HostPersonaMode): Pro
 }
 
 export class MicKeepaliveEngine extends EventEmitter {
-  private process: ChildProcess | null = null;
+  private process: RustHelperProcessAdapter | null = null;
   private starting: Promise<void> | null = null;
   private activeBridgeTargetKey = '';
 
@@ -1046,7 +1009,7 @@ export class MicKeepaliveEngine extends EventEmitter {
   }
 
   private async startInternal(): Promise<void> {
-    const helperPath = resolveHelperPath();
+    const helperPath = resolveBridgeDeviceHelperPath();
     this.activeBridgeTargetKey = bridgeTargetKey();
     const helper = spawn(helperPath, [
       '--mic-keepalive-only',
@@ -1069,87 +1032,6 @@ export class MicKeepaliveEngine extends EventEmitter {
         this.emit('status', `mic keepalive helper exited (${signal ?? code ?? 'unknown'})`);
       }
     });
-  }
-}
-
-export function resolveAudioHelperPath(): string {
-  const packagedCandidate = process.resourcesPath ? path.join(process.resourcesPath, HELPER_RELATIVE_PATH) : null;
-  const devCandidates = [
-    path.resolve(process.cwd(), DEV_HELPER_RELATIVE_PATH),
-    path.resolve(__dirname, '..', '..', '..', DEV_HELPER_RELATIVE_PATH)
-  ];
-  const candidates = [
-    packagedCandidate,
-    ...(isDevelopmentRuntime() ? devCandidates : [])
-  ].filter((candidate): candidate is string => Boolean(candidate));
-
-  const helperPath = candidates.find((candidate) => existsSync(candidate));
-  if (!helperPath) {
-    throw new Error('Audio helper is missing. Run npm run build:audio-helper from companion/.');
-  }
-  return helperPath;
-}
-
-export function resolveAudioHelperCommands(args: string[]): AudioHelperCommand[] {
-  const helperPath = resolveAudioHelperPath();
-  const commands: AudioHelperCommand[] = [{
-    command: helperPath,
-    args,
-    label: helperPath
-  }];
-  for (const dllPath of audioHelperDllFallbackCandidates(helperPath)) {
-    commands.push({
-      command: 'dotnet',
-      args: [dllPath, ...args],
-      label: `dotnet ${dllPath}`
-    });
-  }
-  return commands;
-}
-
-function resolveHelperPath(): string {
-  return resolveAudioHelperPath();
-}
-
-function audioHelperDllFallbackCandidates(helperPath: string): string[] {
-  const seen = new Set<string>();
-  const candidates = [
-    path.join(path.dirname(helperPath), 'AudioHelper.dll'),
-    ...audioHelperBuildDllFallbackCandidates(helperPath)
-  ];
-  return candidates.filter((candidate) => {
-    const normalized = path.normalize(candidate).toLowerCase();
-    if (seen.has(normalized) || !existsSync(candidate)) {
-      return false;
-    }
-    seen.add(normalized);
-    return true;
-  });
-}
-
-function audioHelperBuildDllFallbackCandidates(helperPath: string): string[] {
-  const binDirectory = path.resolve(path.dirname(helperPath), '..', '..');
-  const candidates: string[] = [];
-  for (const configuration of ['Release', 'Debug']) {
-    const configurationDirectory = path.join(binDirectory, configuration);
-    for (const targetFramework of safeReadDirectory(configurationDirectory)) {
-      if (!targetFramework.startsWith('net')) {
-        continue;
-      }
-      candidates.push(
-        path.join(configurationDirectory, targetFramework, 'win-x64', 'AudioHelper.dll'),
-        path.join(configurationDirectory, targetFramework, 'AudioHelper.dll')
-      );
-    }
-  }
-  return candidates;
-}
-
-function safeReadDirectory(directoryPath: string): string[] {
-  try {
-    return readdirSync(directoryPath);
-  } catch {
-    return [];
   }
 }
 

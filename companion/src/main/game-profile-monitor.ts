@@ -1,6 +1,7 @@
 ﻿import { EventEmitter } from 'node:events';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { resolveAudioHelperPath } from './audio-helper';
+import { spawnBridgeHelper as spawn, type RustHelperProcessAdapter } from './rust-helper-process';
+import { resolveBridgeDeviceHelperPath } from './bridge-device-helper';
+import { runBridgeHelper } from './bridge-core';
 import type { RunningProcessInfo } from '../shared/types';
 
 export interface ForegroundProcessEvent {
@@ -12,7 +13,7 @@ export interface ForegroundProcessEvent {
 }
 
 export class GameProfileMonitor extends EventEmitter {
-  private process: ChildProcessWithoutNullStreams | null = null;
+  private process: RustHelperProcessAdapter | null = null;
   private stdoutBuffer = '';
   private stopped = false;
   private lastEmitted: ForegroundProcessEvent | null = null;
@@ -44,38 +45,14 @@ export class GameProfileMonitor extends EventEmitter {
   }
 
   async listRunningProcesses(): Promise<RunningProcessInfo[]> {
-    return new Promise((resolve) => {
-      try {
-        const helperPath = resolveAudioHelperPath();
-        const proc = spawn(helperPath, ['--list-running-processes'], {
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'ignore']
-        });
-        let output = '';
-        proc.stdout.on('data', (data: Buffer) => {
-          output += data.toString('utf8');
-        });
-        proc.on('close', () => {
-          try {
-            const parsed = JSON.parse(output.trim());
-            if (Array.isArray(parsed)) {
-              resolve(parsed);
-              return;
-            }
-          } catch {}
-          resolve([]);
-        });
-        proc.on('error', () => resolve([]));
-        setTimeout(() => {
-          try {
-            proc.kill();
-          } catch {}
-          resolve([]);
-        }, 3000);
-      } catch {
-        resolve([]);
-      }
-    });
+    try {
+      const result = await runBridgeHelper(resolveBridgeDeviceHelperPath(), ['--list-running-processes'], 3000, 2 * 1024 * 1024);
+      if (result.code !== 0) return [];
+      const parsed: unknown = JSON.parse(result.stdout.trim());
+      return Array.isArray(parsed) ? parsed as RunningProcessInfo[] : [];
+    } catch {
+      return [];
+    }
   }
 
   emitForegroundChange(event: ForegroundProcessEvent): void {
@@ -85,7 +62,7 @@ export class GameProfileMonitor extends EventEmitter {
 
   private startHelperOrFallback(): void {
     try {
-      const helperPath = resolveAudioHelperPath();
+      const helperPath = resolveBridgeDeviceHelperPath();
       const helper = spawn(helperPath, ['--monitor-foreground-process'], {
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe']

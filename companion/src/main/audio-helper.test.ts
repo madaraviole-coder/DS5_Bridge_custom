@@ -43,8 +43,8 @@ const fsMock = vi.hoisted(() => ({
   existsSync: vi.fn(() => true)
 }));
 
-vi.mock('node:child_process', () => ({
-  spawn: childProcessMock.spawn
+vi.mock('./rust-helper-process', () => ({
+  spawnBridgeHelper: childProcessMock.spawn
 }));
 
 vi.mock('node:fs', () => ({

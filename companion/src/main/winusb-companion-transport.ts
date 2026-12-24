@@ -1,36 +1,19 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { resolveAudioHelperPath } from './audio-helper';
-
-type TransportReadySuccess = {
-  id: 0;
-  ok: true;
-  path: string;
-};
-
-type TransportReadyFailure = {
-  id: 0;
-  ok: false;
-  error: string;
-};
-
-type TransportReady = TransportReadySuccess | TransportReadyFailure;
+import { ProtocolError, type BridgeAckPayload, type BridgeStatusPayload, type ReportProtocolVersion } from '../shared/protocol';
+import { resolveBridgeDeviceHelperPath } from './bridge-device-helper';
+import { openWinUsbHelper, type RustWinUsb } from './bridge-core';
 
 type TransportResponse = {
   id: number;
   ok: true;
   report?: number[];
   path?: string;
+  value?: unknown;
+  protocolError?: { code: string; message: string; version?: ReportProtocolVersion };
 } | {
   id: number;
   ok: false;
   error: string;
-};
-
-type PendingRequest = {
-  resolve: (response: TransportResponse) => void;
-  reject: (error: Error) => void;
-  timeout: NodeJS.Timeout;
 };
 
 type OpenOptions = {
@@ -39,133 +22,30 @@ type OpenOptions = {
   devicePath?: string;
 };
 
-const REQUEST_TIMEOUT_MS = 1500;
-const START_TIMEOUT_MS = 2500;
+export type DeviceCommandOptions = {
+  protocolMinor?: number;
+  currentOrOlder?: boolean;
+  deferredAckTimeoutMs?: number;
+};
+
 const DEFAULT_OPEN_RETRY_DELAY_MS = 50;
 const REPORT_LENGTH = 64;
 
 export class WinUsbCompanionTransport extends EventEmitter {
-  private nextRequestId = 1;
-  private buffer = '';
-  private closed = false;
-  private readonly pending = new Map<number, PendingRequest>();
-
-  private constructor(
-    private readonly helper: ChildProcessWithoutNullStreams,
-    readonly path: string
-  ) {
+  private constructor(private readonly transport: RustWinUsb, readonly path: string) {
     super();
-    helper.stdout.on('data', (chunk: Buffer) => this.handleStdout(chunk));
-    helper.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8').trim();
-      if (text) {
-        this.emit('status', text);
-      }
-    });
-    helper.on('error', (error) => this.failAll(error));
-    helper.on('exit', (code, signal) => {
-      this.closed = true;
-      this.failAll(new Error(`WinUSB bridge helper exited (${signal ?? code ?? 'unknown'})`));
-      this.emit('close');
-    });
+    setImmediate(() => { void this.listen(); });
   }
 
   static async open(options: OpenOptions = {}): Promise<WinUsbCompanionTransport> {
-    const retryTimeoutMs = Math.max(0, options.retryTimeoutMs ?? 0);
-    const retryDelayMs = Math.max(1, options.retryDelayMs ?? DEFAULT_OPEN_RETRY_DELAY_MS);
-    const startedAt = Date.now();
-    let lastError: Error | null = null;
-
-    while (true) {
-      try {
-        return await WinUsbCompanionTransport.openOnce(options.devicePath);
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-        const elapsedMs = Date.now() - startedAt;
-        if (retryTimeoutMs <= 0 || elapsedMs >= retryTimeoutMs) {
-          throw lastError;
-        }
-        await delay(Math.min(retryDelayMs, retryTimeoutMs - elapsedMs));
-      }
-    }
-  }
-
-  private static async openOnce(devicePath?: string): Promise<WinUsbCompanionTransport> {
     const args = ['--companion-transport'];
-    if (devicePath) {
-      args.push('--device-path', devicePath);
-    }
-    const helper = spawn(resolveAudioHelperPath(), args, {
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-
-    const ready = await new Promise<TransportReadySuccess>((resolve, reject) => {
-      let settled = false;
-      let stdout = '';
-      let stderr = '';
-      let timeout: NodeJS.Timeout;
-      function finish(message?: TransportReadySuccess, error?: Error) {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timeout);
-        helper.stdout.off('data', onStdout);
-        helper.stderr.off('data', onStderr);
-        helper.off('error', onError);
-        helper.off('exit', onExit);
-        if (error) {
-          if (!helper.killed) {
-            helper.kill();
-          }
-          reject(error);
-        } else {
-          resolve(message!);
-        }
-      }
-      timeout = setTimeout(() => {
-        finish(undefined, new Error(`WinUSB bridge helper did not become ready within ${START_TIMEOUT_MS}ms.${stderr ? ` ${stderr}` : ''}`));
-      }, START_TIMEOUT_MS);
-      function onStdout(chunk: Buffer) {
-        stdout += chunk.toString('utf8');
-        const newlineIndex = stdout.indexOf('\n');
-        if (newlineIndex < 0) {
-          return;
-        }
-        const line = stdout.slice(0, newlineIndex).trim();
-        try {
-          const message = JSON.parse(line) as TransportReady;
-          if (message.ok && message.id === 0 && message.path) {
-            finish(message);
-          } else if (message.ok === false && message.id === 0 && message.error) {
-            finish(undefined, new Error(message.error));
-          } else {
-            finish(undefined, new Error('WinUSB bridge helper returned an invalid ready response.'));
-          }
-        } catch (error) {
-          finish(undefined, error instanceof Error ? error : new Error(String(error)));
-        }
-      }
-      function onStderr(chunk: Buffer) {
-        stderr += chunk.toString('utf8');
-        if (stderr.length > 2048) {
-          stderr = stderr.slice(-2048);
-        }
-      }
-      function onError(error: Error) {
-        finish(undefined, error);
-      }
-      function onExit(code: number | null, signal: NodeJS.Signals | null) {
-        finish(undefined, new Error(`WinUSB bridge helper exited before ready (${signal ?? code ?? 'unknown'}).${stderr ? ` ${stderr}` : ''}`));
-      }
-      helper.stdout.on('data', onStdout);
-      helper.stderr.on('data', onStderr);
-      helper.on('error', onError);
-      helper.on('exit', onExit);
-    });
-
-    return new WinUsbCompanionTransport(helper, ready.path);
+    if (options.devicePath) args.push('--device-path', options.devicePath);
+    const transport = await openWinUsbHelper(
+      resolveBridgeDeviceHelperPath(), args,
+      Math.max(0, options.retryTimeoutMs ?? 0),
+      Math.max(1, options.retryDelayMs ?? DEFAULT_OPEN_RETRY_DELAY_MS)
+    );
+    return new WinUsbCompanionTransport(transport, transport.path);
   }
 
   async getFeatureReport(reportId: number, _length = REPORT_LENGTH): Promise<number[]> {
@@ -179,6 +59,49 @@ export class WinUsbCompanionTransport extends EventEmitter {
     return response.report;
   }
 
+  readStatus(): Promise<BridgeStatusPayload> {
+    return this.readDecoded({ op: 'status' });
+  }
+
+  readAck(currentOrOlder: boolean): Promise<BridgeAckPayload> {
+    return this.readDecoded({ op: 'ack', currentOrOlder });
+  }
+
+  async sendCommandReport(
+    commandId: number, sequence: number, value: number, extraPayload: ArrayLike<number> = [], protocolMinor?: number
+  ): Promise<void> {
+    const response = await this.request({
+      op: 'command',
+      command: commandPayload(commandId, sequence, value, extraPayload, protocolMinor)
+    });
+    if (!response.ok) throw new Error(response.error);
+  }
+
+  executeCommand(
+    commandId: number, sequence: number, value: number, extraPayload: ArrayLike<number> = [],
+    options: DeviceCommandOptions = {}
+  ): Promise<BridgeAckPayload> {
+    return this.readDecoded({
+      op: 'execute',
+      command: commandPayload(commandId, sequence, value, extraPayload, options.protocolMinor),
+      currentOrOlder: options.currentOrOlder,
+      deferredAckTimeoutMs: options.deferredAckTimeoutMs
+    });
+  }
+
+  private async readDecoded<T>(request: Record<string, unknown>): Promise<T> {
+    const response = await this.request(request);
+    if (!response.ok) throw new Error(response.error);
+    if (response.protocolError) {
+      const { code, message, version } = response.protocolError;
+      throw Object.assign(new ProtocolError(message, code), { reportProtocolVersion: version });
+    }
+    if (response.value === null || typeof response.value !== 'object') {
+      throw new Error('WinUSB bridge helper did not return a decoded report.');
+    }
+    return response.value as T;
+  }
+
   async sendFeatureReport(report: ArrayLike<number>): Promise<void> {
     await this.writeReport(report, 'set');
   }
@@ -188,15 +111,7 @@ export class WinUsbCompanionTransport extends EventEmitter {
   }
 
   close(): void {
-    if (this.closed) {
-      return;
-    }
-    this.closed = true;
-    this.helper.stdin.write(`${JSON.stringify({ id: this.nextRequestId++, op: 'close' })}\n`, () => {
-      this.helper.stdin.end();
-      this.helper.kill();
-    });
-    this.failAll(new Error('WinUSB bridge helper closed.'));
+    this.transport.close();
   }
 
   private async writeReport(report: ArrayLike<number>, op: 'set' | 'write'): Promise<void> {
@@ -209,73 +124,35 @@ export class WinUsbCompanionTransport extends EventEmitter {
     }
   }
 
-  private request(payload: Record<string, unknown>): Promise<TransportResponse> {
-    if (this.closed || this.helper.stdin.destroyed || !this.helper.stdin.writable) {
-      return Promise.reject(new Error('WinUSB bridge helper is not running.'));
-    }
-    const id = this.nextRequestId++;
-    const message = JSON.stringify({ id, ...payload });
-    return new Promise<TransportResponse>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error('WinUSB bridge helper request timed out.'));
-      }, REQUEST_TIMEOUT_MS);
-      this.pending.set(id, { resolve, reject, timeout });
-      this.helper.stdin.write(`${message}\n`, (error) => {
-        if (!error) {
-          return;
-        }
-        const pending = this.pending.get(id);
-        if (!pending) {
-          return;
-        }
-        clearTimeout(pending.timeout);
-        this.pending.delete(id);
-        pending.reject(error);
-      });
-    });
+  private async request(payload: Record<string, unknown>): Promise<TransportResponse> {
+    return JSON.parse(await this.transport.request(JSON.stringify(payload))) as TransportResponse;
   }
 
-  private handleStdout(chunk: Buffer): void {
-    this.buffer += chunk.toString('utf8');
-    while (true) {
-      const newlineIndex = this.buffer.indexOf('\n');
-      if (newlineIndex < 0) {
-        return;
-      }
-      const line = this.buffer.slice(0, newlineIndex).trim();
-      this.buffer = this.buffer.slice(newlineIndex + 1);
-      if (!line) {
-        continue;
-      }
-      this.handleResponse(line);
-    }
-  }
-
-  private handleResponse(line: string): void {
-    let response: TransportResponse;
+  private async listen(): Promise<void> {
     try {
-      response = JSON.parse(line) as TransportResponse;
-    } catch (error) {
-      this.emit('error', error instanceof Error ? error : new Error(String(error)));
-      return;
+      while (true) {
+        const event = await this.transport.nextEvent();
+        if (event == null) break;
+        const { type, text } = JSON.parse(event) as { type: string; text: string };
+        if (type === 'error') this.emit('error', new Error(text));
+        else if (type === 'status') this.emit('status', text);
+      }
+    } finally {
+      this.emit('close');
     }
-    const pending = this.pending.get(response.id);
-    if (!pending) {
-      return;
-    }
-    clearTimeout(pending.timeout);
-    this.pending.delete(response.id);
-    pending.resolve(response);
   }
+}
 
-  private failAll(error: Error): void {
-    for (const [id, pending] of this.pending) {
-      clearTimeout(pending.timeout);
-      pending.reject(error);
-      this.pending.delete(id);
-    }
-  }
+function commandPayload(commandId: number, sequence: number, value: number, extraPayload: ArrayLike<number>, protocolMinor?: number) {
+  return {
+    commandId: commandId & 0xff,
+    sequence: sequence & 0xff,
+    value: value & 0xffff,
+    extraPayload: Array.from(
+      { length: Math.min(extraPayload.length, REPORT_LENGTH - 11) }, (_, index) => extraPayload[index] & 0xff
+    ),
+    protocolMinor
+  };
 }
 
 function normalizeReport(report: ArrayLike<number>): number[] {
@@ -283,8 +160,4 @@ function normalizeReport(report: ArrayLike<number>): number[] {
     throw new Error(`Expected ${REPORT_LENGTH} report bytes, received ${report.length}.`);
   }
   return Array.from({ length: REPORT_LENGTH }, (_, index) => report[index] & 0xff);
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }

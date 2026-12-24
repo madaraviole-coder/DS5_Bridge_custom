@@ -25,18 +25,9 @@ jobs:
           cache: npm
           cache-dependency-path: companion/package-lock.json
 
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 9.0.x
-
       - name: Install companion dependencies
         working-directory: companion
         run: npm ci
-
-      - name: Build audio helper
-        working-directory: companion
-        run: npm run build:audio-helper
 
       - name: Typecheck companion
         working-directory: companion

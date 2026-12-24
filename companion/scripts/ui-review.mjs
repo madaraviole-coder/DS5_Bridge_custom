@@ -78,23 +78,6 @@ try {
     await page.evaluate(() => window.__uiReview.update({ bootloaderConfirmation: null }));
   }
 
-  // The one-time Kitsune Input offer opens shortly after its setting reads as
-  // not shown, once a day has passed since setup.
-  await page.evaluate(() => {
-    const overADayAgo = Date.now() - 25 * 60 * 60 * 1000;
-    window.localStorage.setItem('ds5bridge.kitsuneInputAskShownAt.v1', String(overADayAgo));
-    window.__uiReview.updateSettings({ kitsuneInputLaunchOfferShown: false });
-  });
-  await page.locator('.kitsune-launch-offer-modal').waitFor({ timeout: 10000 });
-  for (const theme of ['light', 'dark']) {
-    await page.evaluate((theme) => window.__uiReview.updateSettings({ uiThemePreset: theme }), theme);
-    await settle();
-    const file = `${theme}-100-kitsune-launch-offer.png`;
-    await captureWindow(app, path.join(outputDir, file));
-    shots.push(file);
-  }
-  await page.locator('.kitsune-launch-offer-close').click();
-
   // A haptics test the bridge refused, on the Haptics Testing card.
   const refusal = 'The controller audio endpoint is unavailable. Close any games using the controller and try again.';
   for (const theme of ['dark', 'light']) {

@@ -1,8 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawnBridgeHelper as spawn, type RustHelperProcessAdapter } from './rust-helper-process';
 import { createInterface } from 'node:readline';
-import { resolveAudioHelperPath } from './audio-helper';
+import { resolveBridgeDeviceHelperPath } from './bridge-device-helper';
 
-// Chord keyboard shortcuts are typed with SendInput by a resident audio helper,
+// Chord keyboard shortcuts are typed with SendInput by a resident device helper,
 // the way Steam Input sends keys, instead of a PowerShell process per press.
 
 /** The helper retires after this long without a key press, like Kitsune's keyboard helper. */
@@ -16,7 +16,7 @@ export interface KeyboardInputPort {
   stop(): void;
 }
 
-type HelperProcess = Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr' | 'kill' | 'on' | 'once'>;
+type HelperProcess = Pick<RustHelperProcessAdapter, 'stdin' | 'stdout' | 'stderr' | 'kill' | 'on' | 'once'>;
 
 interface PendingTap {
   helper: HelperProcess;
@@ -31,7 +31,7 @@ export interface KeyboardInputHelperOptions {
 }
 
 function spawnKeyboardHelper(): HelperProcess {
-  return spawn(resolveAudioHelperPath(), ['--keyboard-input-server'], {
+  return spawn(resolveBridgeDeviceHelperPath(), ['--keyboard-input-server'], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe']
   });

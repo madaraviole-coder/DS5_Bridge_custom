@@ -7,6 +7,7 @@ import { BootloaderAuthorizationStore } from './bootloader-authorization-store';
 import { wakeOnLanResult } from '../shared/wake-on-lan-result';
 import type { WakeOnLanConfigurationInput } from '../shared/wake-on-lan-types';
 import { BridgeService } from './bridge-service';
+import { companionIpcChannels, dispatchCompanionIpc, readSettingsBackup, writeSettingsBackup } from './bridge-core';
 import { sendWakeOnLan } from './wake-on-lan';
 import { ModsApiServer } from './mods-api-server';
 import {
@@ -57,8 +58,7 @@ import type {
   MultiActionsSettings,
   VirtualCursorSettings,
   PcWakeSettings,
-  ModsServerSettings,
-  SettingsBackupPackage
+  ModsServerSettings
 } from '../shared/types';
 import type { TouchpadGesture, TouchpadSettings } from '../shared/touchpad-gestures';
 
@@ -347,10 +347,7 @@ function isAllowedExternalUrl(url: string): boolean {
   return /^https:\/\/ko-fi\.com\/sundaymoments\/?$/i.test(url)
     || /^https:\/\/ko-fi\.com\/s\/d1f0a3b26f\/?$/i.test(url)
     || /^https:\/\/github\.com\/SundayMoments\/?$/i.test(url)
-    || /^https:\/\/discord\.gg\/By5jhh73wr\/?$/i.test(url)
-    || /^https:\/\/kitsuneinput\.com\/?$/i.test(url)
-    || /^https:\/\/kitsuneinput\.com\/\?src=ds5-popup$/i.test(url)
-    || /^https:\/\/kitsuneinput\.com\/buy\?src=ds5-popup$/i.test(url);
+    || /^https:\/\/discord\.gg\/By5jhh73wr\/?$/i.test(url);
 }
 
 function createWindow(uiScalePercent: UiScalePercent): BrowserWindow {
@@ -1071,395 +1068,173 @@ async function runPicoFirmwareIpcAction(
 }
 
 function registerIpc(service: BridgeService): void {
-  ipcMain.handle('bridge:getStatus', () => service.getSnapshot());
-  ipcMain.handle('bridge:listDevices', () => service.listDevices());
-  ipcMain.handle('bridge:listAudioHapticsSessions', async () => (
-    addAudioHapticsSessionIcons(await service.listAudioHapticsSessions())
-  ));
-  ipcMain.handle('bridge:applyPreset', (_event, value: BridgePresetId) => service.applyPreset(value));
-  ipcMain.handle('bridge:selectControllerProfile', (_event, profileId: string) => (
-    service.selectControllerProfile(profileId)
-  ));
-  ipcMain.handle('bridge:saveControllerProfile', (_event, name?: string) => service.saveControllerProfile(name));
-  ipcMain.handle('bridge:updateControllerProfile', (_event, profileId: string) => (
-    service.updateControllerProfile(profileId)
-  ));
-  ipcMain.handle('bridge:renameControllerProfile', (_event, profileId: string, name: string) => (
-    service.renameControllerProfile(profileId, name)
-  ));
-  ipcMain.handle('bridge:deleteControllerProfile', (_event, profileId: string) => (
-    service.deleteControllerProfile(profileId)
-  ));
-  ipcMain.handle('bridge:setHapticsGain', (_event, value: number) => service.setHapticsGain(value));
-  ipcMain.handle('bridge:setRadialDeadzones', (_event, leftPercent: number, rightPercent: number) => (
-    service.setRadialDeadzones(leftPercent, rightPercent)
-  ));
-  ipcMain.handle('bridge:requestStickInputPreview', () => service.requestStickInputPreview());
-  ipcMain.handle('bridge:releaseStickInputPreview', () => service.releaseStickInputPreview());
-  ipcMain.handle('bridge:setHapticsEnabled', (_event, value: boolean) => service.setHapticsEnabled(value));
-  ipcMain.handle('bridge:setFeedbackBoostEnabled', (_event, value: boolean) => (
-    service.setFeedbackBoostEnabled(value)
-  ));
-  ipcMain.handle('bridge:setHapticsBufferLength', (_event, value: number) => service.setHapticsBufferLength(value));
-  ipcMain.handle('bridge:setAudioInterleave', (_event, maxConsecutiveAudioSends: number, stateMaxAgeUs: number) => (
-    service.setAudioInterleave(maxConsecutiveAudioSends, stateMaxAgeUs)
-  ));
-  ipcMain.handle('bridge:setClassicRumbleGain', (_event, value: number) => service.setClassicRumbleGain(value));
-  ipcMain.handle('bridge:setClassicRumbleEnabled', (_event, value: boolean) => service.setClassicRumbleEnabled(value));
-  ipcMain.handle('bridge:setClassicRumbleV1Enabled', (_event, value: boolean) => (
-    service.setClassicRumbleV1Enabled(value)
-  ));
-  ipcMain.handle('bridge:setTriggerEffectIntensity', (_event, value: number) => (
-    service.setTriggerEffectIntensity(value)
-  ));
-  ipcMain.handle('bridge:setTriggerTestMode', (_event, value: TriggerTestMode) => service.setTriggerTestMode(value));
-  ipcMain.handle('bridge:setAdaptiveTriggersEnabled', (_event, value: boolean) => (
-    service.setAdaptiveTriggersEnabled(value)
-  ));
-  ipcMain.handle('bridge:setSpeakerVolume', (_event, value: number) => service.setSpeakerVolume(value));
-  ipcMain.handle('bridge:setSpeakerGainLevel', (_event, value: number) => service.setSpeakerGainLevel(value));
-  ipcMain.handle('bridge:setSpeakerGainAutoEnabled', (_event, value: boolean) => (
-    service.setSpeakerGainAutoEnabled(value)
-  ));
-  ipcMain.handle('bridge:setHeadphonesOnlyEnabled', (_event, value: boolean) => (
-    service.setHeadphonesOnlyEnabled(value)
-  ));
-  ipcMain.handle('bridge:selectBridge', (_event, devicePath: string | null) => service.selectBridge(devicePath));
-  ipcMain.handle('bridge:refreshBridgeDevices', () => service.refreshBridgeDevices());
-  ipcMain.handle('bridge:setBridgeLabel', (_event, uniqueId: string, label: string | null) => (
-    service.setBridgeLabel(uniqueId, label)
-  ));
-  ipcMain.handle('bridge:setSpeakerEnabled', (_event, value: boolean) => service.setSpeakerEnabled(value));
-  ipcMain.handle('bridge:setMicVolume', (_event, value: number) => service.setMicVolume(value));
-  ipcMain.handle('bridge:setMicMute', (_event, value: boolean) => service.setMicMute(value));
-  ipcMain.handle('bridge:setAudioReactiveHapticsConfig', (
-    _event,
-    value: Partial<AudioReactiveHapticsConfig>
-  ) => (
-    service.setAudioReactiveHapticsConfig(value)
-  ));
-  ipcMain.handle('bridge:setDuplexMicEnabled', (_event, value: boolean) => service.setDuplexMicEnabled(value));
-  ipcMain.handle('bridge:setLightbarColor', (_event, color: string, brightness: number) => (
-    service.setLightbarColor(color, brightness)
-  ));
-  ipcMain.handle('bridge:setLightbarEnabled', (_event, value: boolean) => service.setLightbarEnabled(value));
-  ipcMain.handle('bridge:setLightbarOverrideEnabled', (_event, value: boolean) => (
-    service.setLightbarOverrideEnabled(value)
-  ));
-  ipcMain.handle('bridge:setMuteButtonAction', (
-    _event,
-    mode: MuteButtonMode,
-    usage: number,
-    modifiers: number,
-    behavior: MuteKeyboardBehavior,
-    chordStarterEnabled?: boolean
-  ) => (
-    service.setMuteButtonAction(mode, usage, modifiers, behavior, chordStarterEnabled)
-  ));
-  ipcMain.handle('bridge:setLedEnabled', (_event, value: boolean) => service.setLedEnabled(value));
-  ipcMain.handle('bridge:setPlayerLedEnabled', (_event, value: boolean) => service.setPlayerLedEnabled(value));
-  ipcMain.handle('bridge:setLightbarRestoreEnabled', (_event, value: boolean) => (
-    service.setLightbarRestoreEnabled(value)
-  ));
-  ipcMain.handle('bridge:setLightbarBatteryMode', (_event, value: LightbarBatteryMode) => (
-    service.setLightbarBatteryMode(value)
-  ));
-  ipcMain.handle('bridge:setIdleDisconnectEnabled', (_event, value: boolean) => service.setIdleDisconnectEnabled(value));
-  ipcMain.handle('bridge:setIdleDisconnectTimeoutMinutes', (_event, value: number) => (
-    service.setIdleDisconnectTimeoutMinutes(value)
-  ));
-  ipcMain.handle('bridge:setUsbSuspendDisconnectEnabled', (_event, value: boolean) => (
-    service.setUsbSuspendDisconnectEnabled(value)
-  ));
-  ipcMain.handle('bridge:setDockPowerOffEnabled', (_event, value: boolean) => (
-    service.setDockPowerOffEnabled(value)
-  ));
-  ipcMain.handle('bridge:setWakeOnConnectEnabled', (_event, value: boolean) => (
-    service.setWakeOnConnectEnabled(value)
-  ));
-  ipcMain.handle('bridge:setSleepKeybindEnabled', (_event, value: boolean) => (
-    service.setSleepKeybindEnabled(value)
-  ));
-  ipcMain.handle('bridge:setSpeakerVolumeShortcutEnabled', (_event, value: boolean) => (
-    service.setSpeakerVolumeShortcutEnabled(value)
-  ));
-  ipcMain.handle('bridge:setControllerPowerSavingEnabled', (_event, value: boolean) => (
-    service.setControllerPowerSavingEnabled(value)
-  ));
-  ipcMain.handle('bridge:setUiScalePercent', (_event, value: UiScalePercent) => {
-    const snapshot = service.setUiScalePercent(value);
-    applySnapshotWindowScale(snapshot);
-    return snapshot;
-  });
-  ipcMain.handle('bridge:setUiTextScalePercent', (_event, value: UiTextScalePercent) => (
-    service.setUiTextScalePercent(value)
-  ));
-  ipcMain.handle('bridge:setUiLocale', (_event, value: UiLocalePreference) => (
-    service.setUiLocale(value)
-  ));
-  ipcMain.handle('bridge:setUiThemePreset', (_event, value: UiThemePreset) => (
-    service.setUiThemePreset(value)
-  ));
-  ipcMain.handle('bridge:setLaunchAtStartupEnabled', (_event, value: boolean) => {
-    const snapshot = service.setLaunchAtStartupEnabled(Boolean(value));
-    applyLaunchAtStartup(snapshot.settings.launchAtStartupEnabled);
-    return snapshot;
-  });
-  ipcMain.handle('bridge:setStartHiddenEnabled', (_event, value: boolean) => (
-    service.setStartHiddenEnabled(Boolean(value))
-  ));
-  ipcMain.handle('bridge:setShowBatteryPercentTrayIcon', (_event, value: boolean) => (
-    service.setShowBatteryPercentTrayIcon(Boolean(value))
-  ));
-  ipcMain.handle('bridge:setCloseButtonQuits', (_event, value: boolean) => (
-    service.setCloseButtonQuits(Boolean(value))
-  ));
-  ipcMain.handle('bridge:markKitsuneInputLaunchOfferShown', () => service.markKitsuneInputLaunchOfferShown());
-  ipcMain.handle('bridge:setPollingRateMode', (_event, value: PollingRateMode) => (
-    service.setPollingRateMode(value)
-  ));
-  ipcMain.handle('bridge:setHostPersonaMode', (_event, value: HostPersonaMode) => (
-    service.setHostPersonaMode(value)
-  ));
-  ipcMain.handle('bridge:sleepController', () => service.sleepController());
-  ipcMain.handle('bridge:requestControllerScan', () => service.requestControllerScan());
-  ipcMain.handle('bridge:forgetControllerPairings', () => service.forgetControllerPairings());
-  ipcMain.handle('bridge:forgetControllerPairing', (_event, bluetoothAddress: string) => (
-    service.forgetControllerPairing(bluetoothAddress)
-  ));
-  ipcMain.handle('bridge:mountPicoBootloader', () => runPicoFirmwareIpcAction(
-    'mount',
-    () => mountPicoBootloaderDrive(picoFirmwareOptions(service))
-  ));
-  ipcMain.handle('bridge:cancelBootloaderConfirmation', () => service.cancelBootloaderConfirmation());
-  ipcMain.handle('bridge:getWakeOnLan', () => wakeOnLanResult(() => service.getWakeOnLan()));
-  ipcMain.handle('bridge:getWakeOnLanTargets', (_event, refresh: unknown) => wakeOnLanResult(
-    () => service.getWakeOnLanTargets(refresh === true)
-  ));
-  ipcMain.handle('bridge:getWakeOnLanReadiness', (_event, targetMac: unknown, refresh: unknown) => wakeOnLanResult(
-    () => service.getWakeOnLanReadiness(targetMac, refresh === true)
-  ));
-  ipcMain.handle('bridge:configureWakeOnLan', (_event, input: unknown) => wakeOnLanResult(
-    () => service.configureWakeOnLan(input as WakeOnLanConfigurationInput)
-  ));
-  ipcMain.handle('bridge:setWakeOnLanEnabled', (_event, enabled: unknown) => wakeOnLanResult(
-    () => service.setWakeOnLanEnabled(enabled as boolean)
-  ));
-  ipcMain.handle('bridge:forgetWakeOnLan', () => wakeOnLanResult(() => service.forgetWakeOnLan()));
-  ipcMain.handle('bridge:cancelWakeOnLan', () => wakeOnLanResult(() => service.cancelWakeOnLan()));
-  ipcMain.handle('bridge:flashPicoFirmware', () => runPicoFirmwareIpcAction(
-    'flash',
-    () => flashSelectedPicoFirmware(service)
-  ));
-  ipcMain.handle('bridge:nukePicoFlash', () => runPicoFirmwareIpcAction(
-    'nuke',
-    () => nukePicoFlash(service)
-  ));
-  ipcMain.handle('bridge:setNotifyControllerConnection', (_event, value: boolean) => (
-    service.setNotifyControllerConnection(value)
-  ));
-  ipcMain.handle('bridge:setNotifyLowBattery', (_event, value: boolean) => (
-    service.setNotifyLowBattery(value)
-  ));
-  ipcMain.handle('bridge:setNotifyPersonaChange', (_event, value: boolean) => (
-    service.setNotifyPersonaChange(Boolean(value))
-  ));
-  ipcMain.handle('bridge:setNotifyMicMute', (_event, value: boolean) => (
-    service.setNotifyMicMute(Boolean(value))
-  ));
-  ipcMain.handle('bridge:testNotification', () => service.testNotification());
-  ipcMain.handle('bridge:testHaptics', () => service.testHaptics());
-  ipcMain.handle('bridge:testSpeaker', () => service.testSpeaker());
-  ipcMain.handle('bridge:testClassicRumble', () => service.testClassicRumble());
-  ipcMain.handle('bridge:testAdaptiveTriggers', (_event, value?: TriggerTestMode, target?: TriggerTestTarget) => (
-    service.testAdaptiveTriggers(value, target)
-  ));
-  ipcMain.handle('bridge:previewAdaptiveTriggerEffect', (_event, effect: AdaptiveTriggerPreviewEffect) => (
-    service.previewAdaptiveTriggerEffect(effect)
-  ));
-  ipcMain.handle('bridge:applyAdaptiveTriggerEffect', (_event, effect: AdaptiveTriggerPreviewEffect) => (
-    service.applyAdaptiveTriggerEffect(effect)
-  ));
-  ipcMain.handle('bridge:resetAdaptiveTriggers', () => service.resetAdaptiveTriggers());
-  ipcMain.handle('bridge:restoreDefaults', async () => {
-    const snapshot = await service.restoreDefaults();
-    applySnapshotWindowScale(snapshot);
-    applyLaunchAtStartup(snapshot.settings.launchAtStartupEnabled);
-    return snapshot;
-  });
-  ipcMain.handle('bridge:setButtonRemap', (_event, buttonId: RemapButtonId, targetId: RemapButtonId) => (
-    service.setButtonRemap(buttonId, targetId)
-  ));
-  ipcMain.handle('bridge:setTouchpadZoneConfig', (_event, settings: TouchpadSettings) => (
-    service.setTouchpadZoneConfig(settings)
-  ));
-  ipcMain.handle('bridge:executeTouchpadGesture', (_event, gesture: TouchpadGesture) => (
-    service.executeTouchpadGesture(gesture)
-  ));
-  ipcMain.handle('bridge:setTurboConfig', (_event, settings: TurboSettings) => (
-    service.setTurboConfig(settings)
-  ));
-  ipcMain.handle('bridge:selectButtonRemappingProfile', (_event, profileId: string) => (
-    service.selectButtonRemappingProfile(profileId)
-  ));
-  ipcMain.handle('bridge:saveButtonRemappingProfile', (_event, name?: string) => (
-    service.saveButtonRemappingProfile(name)
-  ));
-  ipcMain.handle('bridge:updateButtonRemappingProfile', (_event, profileId: string) => (
-    service.updateButtonRemappingProfile(profileId)
-  ));
-  ipcMain.handle('bridge:renameButtonRemappingProfile', (_event, profileId: string, name: string) => (
-    service.renameButtonRemappingProfile(profileId, name)
-  ));
-  ipcMain.handle('bridge:deleteButtonRemappingProfile', (_event, profileId: string) => (
-    service.deleteButtonRemappingProfile(profileId)
-  ));
-  ipcMain.handle('bridge:restoreButtonRemappingDefaults', () => service.restoreButtonRemappingDefaults());
-  ipcMain.handle('bridge:setGameProfileAutoSwitchEnabled', (_event, enabled: boolean) => (
-    service.setGameProfileAutoSwitchEnabled(enabled)
-  ));
-  ipcMain.handle('bridge:saveGameProfile', (_event, profile: Omit<GameProfile, 'id'> & { id?: string }) => (
-    service.saveGameProfile(profile)
-  ));
-  ipcMain.handle('bridge:updateGameProfile', (_event, profile: GameProfile) => (
-    service.updateGameProfile(profile)
-  ));
-  ipcMain.handle('bridge:deleteGameProfile', (_event, profileId: string) => (
-    service.deleteGameProfile(profileId)
-  ));
-  ipcMain.handle('bridge:getRunningProcesses', () => service.getRunningProcesses());
-  ipcMain.handle('bridge:setChordConfiguration', (_event, functions: ChordFunction[], assignments: ChordAssignment[]) => (
-    service.setChordConfiguration(functions, assignments)
-  ));
-  ipcMain.handle('bridge:setEdgeProfileSwitchingBlocked', (_event, value: boolean) => (
-    service.setEdgeProfileSwitchingBlocked(value)
-  ));
-  ipcMain.handle('bridge:setChordFunctions', (_event, functions: ChordFunction[]) => (
-    service.setChordFunctions(functions)
-  ));
-  ipcMain.handle('bridge:setChordAssignments', (_event, assignments: ChordAssignment[]) => (
-    service.setChordAssignments(assignments)
-  ));
-  ipcMain.handle('bridge:setGyroSettings', (_event, gyroSettings: GyroSettings) => (
-    service.setGyroSettings(gyroSettings)
-  ));
-  ipcMain.handle('bridge:setStickCurveSettings', (_event, stickCurveSettings: StickCurveSettings) => (
-    service.setStickCurveSettings(stickCurveSettings)
-  ));
-  ipcMain.handle('bridge:setMultiActionsSettings', (_event, multiActionsSettings: MultiActionsSettings) => (
-    service.setMultiActionsSettings(multiActionsSettings)
-  ));
-  ipcMain.handle('bridge:setVirtualCursorSettings', (_event, virtualCursorSettings: VirtualCursorSettings) => (
-    service.setVirtualCursorSettings(virtualCursorSettings)
-  ));
-  ipcMain.handle('bridge:setPcWakeSettings', (_event, pcWakeSettings: PcWakeSettings) => (
-    service.setPcWakeSettings(pcWakeSettings)
-  ));
-  ipcMain.handle('bridge:sendWakeOnLanPacket', async (_event, macAddress?: string, broadcastAddress?: string, port?: number) => {
-    const current = service.getSnapshot().settings.pcWakeSettings;
-    const targetMac = macAddress || current?.targetMacAddress || '';
-    const targetBroadcast = broadcastAddress || current?.broadcastIpAddress || '255.255.255.255';
-    const targetPort = port || current?.udpPort || 9;
-    return sendWakeOnLan(targetMac, targetBroadcast, targetPort);
-  });
-  ipcMain.handle('bridge:setModsServerSettings', async (_event, modsServerSettings: ModsServerSettings) => {
-    const snap = await service.setModsServerSettings(modsServerSettings);
-    if (modsApiServer) {
-      modsApiServer.updateSettings(modsServerSettings);
-    }
-    return snap;
-  });
-  ipcMain.handle('bridge:exportSettingsBackup', async () => {
-    const snapshot = service.getSnapshot();
-    const backup: SettingsBackupPackage = {
-      app: 'DS5 Companion / Kitsune',
-      version: '1.0.0',
-      exportedAt: new Date().toISOString(),
-      settings: snapshot.settings
-    };
-
-    const options: Electron.SaveDialogOptions = {
-      title: 'Export Settings Backup',
-      defaultPath: `kitsune-ds5-backup-${new Date().toISOString().slice(0, 10)}.json`,
-      filters: [{ name: 'JSON Backup', extensions: ['json'] }]
-    };
-
-    const result = mainWindow && !mainWindow.isDestroyed()
-      ? await dialog.showSaveDialog(mainWindow, options)
-      : await dialog.showSaveDialog(options);
-
-    if (result.canceled || !result.filePath) {
-      return { ok: false, message: 'Export cancelled' };
-    }
-
-    try {
-      fs.writeFileSync(result.filePath, JSON.stringify(backup, null, 2), 'utf-8');
-      return { ok: true, message: `Backup saved to ${result.filePath}` };
-    } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) };
-    }
-  });
-  ipcMain.handle('bridge:importSettingsBackup', async () => {
-    const options: Electron.OpenDialogOptions = {
-      title: 'Import Settings Backup',
-      properties: ['openFile'],
-      filters: [{ name: 'JSON Backup', extensions: ['json'] }]
-    };
-
-    const result = mainWindow && !mainWindow.isDestroyed()
-      ? await dialog.showOpenDialog(mainWindow, options)
-      : await dialog.showOpenDialog(options);
-
-    if (result.canceled || !result.filePaths[0]) {
-      return { ok: false, message: 'Import cancelled' };
-    }
-
-    try {
-      const content = fs.readFileSync(result.filePaths[0], 'utf-8');
-      const parsed = JSON.parse(content);
-      const importedSettings = parsed.settings ?? parsed;
-      await service.applyPreset('custom');
-      // Update with the imported settings
-      const settingsStore = (service as any).settingsStore as SettingsStore;
-      const updated = settingsStore.update(importedSettings);
-      service.getSnapshot().settings = updated;
-      if (modsApiServer && updated.modsServerSettings) {
-        modsApiServer.updateSettings(updated.modsServerSettings);
+  const host = {
+    "bridge:listAudioHapticsSessions": async () => (
+      addAudioHapticsSessionIcons(await service.listAudioHapticsSessions())
+    ),
+    "bridge:setUiScalePercent": (value: UiScalePercent) => {
+      const snapshot = service.setUiScalePercent(value);
+      applySnapshotWindowScale(snapshot);
+      return snapshot;
+    },
+    "bridge:setLaunchAtStartupEnabled": (value: boolean) => {
+      const snapshot = service.setLaunchAtStartupEnabled(Boolean(value));
+      applyLaunchAtStartup(snapshot.settings.launchAtStartupEnabled);
+      return snapshot;
+    },
+    "bridge:setStartHiddenEnabled": (value: boolean) => (
+      service.setStartHiddenEnabled(Boolean(value))
+    ),
+    "bridge:setShowBatteryPercentTrayIcon": (value: boolean) => (
+      service.setShowBatteryPercentTrayIcon(Boolean(value))
+    ),
+    "bridge:setCloseButtonQuits": (value: boolean) => (
+      service.setCloseButtonQuits(Boolean(value))
+    ),
+    "bridge:mountPicoBootloader": () => runPicoFirmwareIpcAction(
+      'mount',
+      () => mountPicoBootloaderDrive(picoFirmwareOptions(service))
+    ),
+    "bridge:getWakeOnLan": () => wakeOnLanResult(() => service.getWakeOnLan()),
+    "bridge:getWakeOnLanTargets": (refresh: unknown) => wakeOnLanResult(
+      () => service.getWakeOnLanTargets(refresh === true)
+    ),
+    "bridge:getWakeOnLanReadiness": (targetMac: unknown, refresh: unknown) => wakeOnLanResult(
+      () => service.getWakeOnLanReadiness(targetMac, refresh === true)
+    ),
+    "bridge:configureWakeOnLan": (input: unknown) => wakeOnLanResult(
+      () => service.configureWakeOnLan(input as WakeOnLanConfigurationInput)
+    ),
+    "bridge:setWakeOnLanEnabled": (enabled: unknown) => wakeOnLanResult(
+      () => service.setWakeOnLanEnabled(enabled as boolean)
+    ),
+    "bridge:forgetWakeOnLan": () => wakeOnLanResult(() => service.forgetWakeOnLan()),
+    "bridge:cancelWakeOnLan": () => wakeOnLanResult(() => service.cancelWakeOnLan()),
+    "bridge:flashPicoFirmware": () => runPicoFirmwareIpcAction(
+      'flash',
+      () => flashSelectedPicoFirmware(service)
+    ),
+    "bridge:nukePicoFlash": () => runPicoFirmwareIpcAction(
+      'nuke',
+      () => nukePicoFlash(service)
+    ),
+    "bridge:setNotifyPersonaChange": (value: boolean) => (
+      service.setNotifyPersonaChange(Boolean(value))
+    ),
+    "bridge:setNotifyMicMute": (value: boolean) => (
+      service.setNotifyMicMute(Boolean(value))
+    ),
+    "bridge:restoreDefaults": async () => {
+      const snapshot = await service.restoreDefaults();
+      applySnapshotWindowScale(snapshot);
+      applyLaunchAtStartup(snapshot.settings.launchAtStartupEnabled);
+      return snapshot;
+    },
+    "bridge:sendWakeOnLanPacket": async (macAddress?: string, broadcastAddress?: string, port?: number) => {
+      const current = service.getSnapshot().settings.pcWakeSettings;
+      const targetMac = macAddress || current?.targetMacAddress || '';
+      const targetBroadcast = broadcastAddress || current?.broadcastIpAddress || '255.255.255.255';
+      const targetPort = port || current?.udpPort || 9;
+      return sendWakeOnLan(targetMac, targetBroadcast, targetPort);
+    },
+    "bridge:setModsServerSettings": async (modsServerSettings: ModsServerSettings) => {
+      const snap = await service.setModsServerSettings(modsServerSettings);
+      if (modsApiServer) {
+        modsApiServer.updateSettings(modsServerSettings);
       }
-      return { ok: true, message: 'Settings successfully restored from backup' };
-    } catch (err) {
-      return { ok: false, message: `Failed to import settings: ${err instanceof Error ? err.message : String(err)}` };
+      return snap;
+    },
+    "bridge:exportSettingsBackup": async () => {
+      const snapshot = service.getSnapshot();
+      const exportedAt = new Date().toISOString();
+
+      const options: Electron.SaveDialogOptions = {
+        title: 'Export Settings Backup',
+        defaultPath: `kitsune-ds5-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        filters: [{ name: 'JSON Backup', extensions: ['json'] }]
+      };
+
+      const result = mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showSaveDialog(mainWindow, options)
+        : await dialog.showSaveDialog(options);
+
+      if (result.canceled || !result.filePath) {
+        return { ok: false, message: 'Export cancelled' };
+      }
+
+      try {
+        await writeSettingsBackup(result.filePath, exportedAt, snapshot.settings);
+        return { ok: true, message: `Backup saved to ${result.filePath}` };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    "bridge:importSettingsBackup": async () => {
+      const options: Electron.OpenDialogOptions = {
+        title: 'Import Settings Backup',
+        properties: ['openFile'],
+        filters: [{ name: 'JSON Backup', extensions: ['json'] }]
+      };
+
+      const result = mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showOpenDialog(mainWindow, options)
+        : await dialog.showOpenDialog(options);
+
+      if (result.canceled || !result.filePaths[0]) {
+        return { ok: false, message: 'Import cancelled' };
+      }
+
+      try {
+        const importedSettings = await readSettingsBackup(result.filePaths[0]);
+        await service.applyPreset('custom');
+        // Update with the imported settings
+        const settingsStore = (service as any).settingsStore as SettingsStore;
+        const updated = settingsStore.update(importedSettings);
+        service.getSnapshot().settings = updated;
+        if (modsApiServer && updated.modsServerSettings) {
+          modsApiServer.updateSettings(updated.modsServerSettings);
+        }
+        return { ok: true, message: 'Settings successfully restored from backup' };
+      } catch (err) {
+        return { ok: false, message: `Failed to import settings: ${err instanceof Error ? err.message : String(err)}` };
+      }
+    },
+    "bridge:selectFirmwareLogDirectory": async () => {
+      const currentDirectory = service.getSnapshot().settings.firmwareLogDirectory;
+      const selectedDirectory = await selectFirmwareLogDirectory(currentDirectory);
+      return selectedDirectory === null
+        ? service.getSnapshot()
+        : service.setFirmwareLogDirectory(selectedDirectory);
+    },
+    "bridge:clearFirmwareLogDirectory": () => service.setFirmwareLogDirectory(null),
+    "bridge:getDiagnostics": () => service.getSnapshot().diagnostics,
+    "app:getVersion": () => app.getVersion(),
+    "window:minimize": () => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimizable()) mainWindow.minimize();
+    },
+    "window:toggleMaximize": () => {
+      if (!mainWindow || !mainWindow.isMaximizable()) return;
+      if (mainWindow.isMaximized()) {
+        mainWindow.unmaximize();
+      } else {
+        mainWindow.maximize();
+      }
+    },
+    "window:isMaximized": () => Boolean(mainWindow?.isMaximized()),
+    "window:show": () => showWindowCentered(),
+    "window:hide": () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    },
+    "window:openExternal": (url: string) => {
+      if (!isAllowedExternalUrl(url)) {
+        return;
+      }
+      void shell.openExternal(url);
     }
-  });
-  ipcMain.handle('bridge:repairWindowsDeviceCache', () => service.repairWindowsDeviceCache());
-  ipcMain.handle('bridge:selectFirmwareLogDirectory', async () => {
-    const currentDirectory = service.getSnapshot().settings.firmwareLogDirectory;
-    const selectedDirectory = await selectFirmwareLogDirectory(currentDirectory);
-    return selectedDirectory === null
-      ? service.getSnapshot()
-      : service.setFirmwareLogDirectory(selectedDirectory);
-  });
-  ipcMain.handle('bridge:clearFirmwareLogDirectory', () => service.setFirmwareLogDirectory(null));
-  ipcMain.handle('bridge:getDiagnostics', () => service.getSnapshot().diagnostics);
-  ipcMain.handle('app:getVersion', () => app.getVersion());
-  ipcMain.handle('window:minimize', () => mainWindow?.minimize());
-  ipcMain.handle('window:toggleMaximize', () => {
-    if (!mainWindow || !mainWindow.isMaximizable()) return;
-    if (mainWindow.isMaximized()) {
-      mainWindow.unmaximize();
-    } else {
-      mainWindow.maximize();
-    }
-  });
-  ipcMain.handle('window:isMaximized', () => Boolean(mainWindow?.isMaximized()));
-  ipcMain.handle('window:show', () => showWindowCentered());
-  ipcMain.handle('window:hide', () => closeMainWindow(mainWindow));
-  ipcMain.handle('window:openExternal', (_event, url: string) => {
-    if (!isAllowedExternalUrl(url)) {
-      return;
-    }
-    void shell.openExternal(url);
-  });
+  };
+  for (const channel of companionIpcChannels()) {
+    ipcMain.handle(channel, (_event, ...args: unknown[]) => dispatchCompanionIpc(channel, service, host, args));
+  }
 }
 
 app.whenReady().then(async () => {

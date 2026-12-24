@@ -21,6 +21,15 @@ function writeJson(value, chunked = false) {
 }
 
 console.error('status: fake winusb helper ready');
+if (process.argv.includes('--missing')) {
+  console.log(JSON.stringify({ id: 0, ok: false, error: 'DS5 Bridge WinUSB interface was not found.' }));
+  process.exitCode = 2;
+  return;
+} else if (process.argv.includes('--bad-ready')) {
+  writeJson({ id: 1, ok: true });
+} else {
+  writeJson({ id: 0, ok: true, path: 'fake-winusb://bridge' });
+}
 
 const input = readline.createInterface({
   input: process.stdin,
@@ -46,6 +55,12 @@ input.on('line', (line) => {
       process.exit(42);
       return;
     }
+    if (request.reportId === 0xd1) return;
+    if (request.reportId === 0xd2) {
+      writeJson({ id: request.id, ok: false, error: 'bridge unplugged' });
+      return;
+    }
+    if (request.reportId === 0xd0) process.stdout.write('{bad json}\n');
     const response = {
       id: request.id,
       ok: true,
@@ -56,6 +71,14 @@ input.on('line', (line) => {
       return;
     }
     writeJson(response, request.reportId === 0x12);
+    return;
+  }
+
+  if (request.op === 'execute') {
+    writeJson({ id: request.id, ok: true, value: {
+      commandId: request.command.commandId, commandSequence: request.command.sequence,
+      resultCode: 0, settingsRevision: 1
+    } });
     return;
   }
 

@@ -2,6 +2,7 @@
 //
 //   npm run visual:smoke              drives the real companion (bridges and saved settings)
 //   npm run visual:smoke -- --fixture uses fixture data in a minimal host instead
+import assert from 'node:assert/strict';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -45,8 +46,7 @@ try {
     const snapshot = await window.bridge.getStatus();
     return {
       uiScalePercent: snapshot.settings.uiScalePercent,
-      uiThemePreset: snapshot.settings.uiThemePreset,
-      kitsuneInputPromotionDismissed: snapshot.settings.kitsuneInputPromotionDismissed
+      uiThemePreset: snapshot.settings.uiThemePreset
     };
   });
   originalUiScalePercent = originalSettings.uiScalePercent;
@@ -60,32 +60,14 @@ try {
   }
   await page.waitForTimeout(300);
 
-  // Settings that hid promotions in an earlier version keep them hidden for
-  // good, so there is no banner to capture.
-  if (originalSettings.kitsuneInputPromotionDismissed) {
-    console.log('Kitsune Input promotions are hidden in these settings; skipping the banner captures.');
-  } else {
-    // The promotion banner sits in the center of the window bar.
-    const kitsunePromotionBanner = page.locator('.window-bar-center').getByRole('button', {
-      name: 'Explore Kitsune Input'
-    });
-    await kitsunePromotionBanner.hover();
-    await page.waitForTimeout(420);
-    await screenshot('kitsune-input-banner-hover.png');
-    await kitsunePromotionBanner.click();
-    const kitsunePromotionDialog = page.getByRole('dialog', {
-      name: 'Make your controller yours.'
-    });
-    await kitsunePromotionDialog.waitFor();
-    await page.waitForTimeout(250);
-    await screenshot('kitsune-input-promotion.png');
-    await kitsunePromotionDialog.getByRole('button', {
-      name: 'Close Kitsune Input promotion'
-    }).click();
-    await kitsunePromotionDialog.waitFor({ state: 'hidden' });
-    await kitsunePromotionBanner.waitFor({ state: 'visible' });
-  }
-
+  const windowButtons = await page.locator('.window-actions button').evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const { left, right, top, width, height } = button.getBoundingClientRect();
+      const target = document.elementFromPoint(left + width / 2, top + height / 2);
+      return width > 0 && left >= 0 && right <= window.innerWidth + 1 && button.contains(target);
+    })
+  );
+  assert.deepEqual(windowButtons, [true, true], 'Both window buttons must fit inside the viewport.');
 
   await page.getByRole('button', { name: 'Open Devices' }).click();
   await page.locator('#control-panel-devices.active').waitFor();

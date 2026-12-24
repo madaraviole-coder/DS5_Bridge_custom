@@ -6,15 +6,12 @@ import {
   IconX as X
 } from '@tabler/icons-react';
 import { BridgeMark } from '../ui/BridgeMark';
-import { KitsuneInputWordmark } from '../ui/KitsuneInputPromotionDialog';
 import type { BridgeSnapshot } from '../../../shared/types';
 import type { NotificationFocusTarget } from '../../types/app-types';
 
 export interface HeaderProps {
   snapshot: BridgeSnapshot;
   connected: boolean;
-  showKitsuneInputPromotion: boolean;
-  setShowKitsuneInputPromotion: (show: boolean) => void;
   setShowBridgeSettings: (show: boolean | ((prev: boolean) => boolean)) => void;
   showNotificationsMenu: boolean;
   setShowNotificationsMenu: (show: boolean | ((prev: boolean) => boolean)) => void;
@@ -28,14 +25,11 @@ export interface HeaderProps {
   toggleLowBatteryNotifications: () => void;
   testNotifications: () => void;
   beginWindowDrag: () => void;
-  kitsuneInputLogoUrl: string;
 }
 
 export function Header({
   snapshot,
   connected,
-  showKitsuneInputPromotion,
-  setShowKitsuneInputPromotion,
   setShowBridgeSettings,
   showNotificationsMenu,
   setShowNotificationsMenu,
@@ -48,8 +42,7 @@ export function Header({
   toggleControllerNotifications,
   toggleLowBatteryNotifications,
   testNotifications,
-  beginWindowDrag,
-  kitsuneInputLogoUrl
+  beginWindowDrag
 }: HeaderProps) {
   return (
     <div
@@ -57,7 +50,6 @@ export function Header({
       onMouseDown={(event) => {
         const target = event.target as HTMLElement;
         if (
-          target.closest('.kitsune-promotion-banner') ||
           target.closest('.bridge-tools') ||
           target.closest('.window-actions')
         ) {
@@ -75,24 +67,6 @@ export function Header({
         <span className="bridge-wordmark-ds">DS5</span>
         <span className="bridge-wordmark-name">Bridge</span>
       </span>
-      {snapshot && !snapshot.settings.kitsuneInputPromotionDismissed && (
-        <button
-          className="kitsune-promotion-banner"
-          type="button"
-          aria-label="Explore DS5 Bridge"
-          aria-haspopup="dialog"
-          aria-expanded={showKitsuneInputPromotion}
-          onClick={() => {
-            setShowBridgeSettings(false);
-            setShowNotificationsMenu(false);
-            setShowKitsuneInputPromotion(true);
-          }}
-        >
-          <img src={kitsuneInputLogoUrl} alt="" />
-          <span className="kitsune-promotion-banner-copy">Explore</span>
-          <KitsuneInputWordmark />
-        </button>
-      )}
       <div className="topbar-right">
         <div className="bridge-tools">
           {(window.bridge as any)?.isWebHid && (

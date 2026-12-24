@@ -1,8 +1,10 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawnBridgeHelper as spawn, type RustHelperProcessAdapter } from './rust-helper-process';
 import { createInterface } from 'node:readline';
-import { listBridges, parseBridgeCensus, resolveAudioHelperPath, type BridgeCensus } from './audio-helper';
+import { runBridgeHelper } from './bridge-core';
+import { parseBridgeCensus, type BridgeCensus } from './audio-helper';
+import { resolveBridgeDeviceHelperPath } from './bridge-device-helper';
 
-// Bridge censuses come from a resident audio helper that answers one
+// Bridge censuses come from a resident device helper that answers one
 // "snapshot" line at a time, as Kitsune Input's bridge device server does,
 // so the bridge list can be refreshed every couple of seconds without starting
 // a process each time. While the resident helper is unavailable, each census
@@ -15,7 +17,7 @@ export interface BridgeCensusPort {
   stop(): void;
 }
 
-type HelperProcess = Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr' | 'kill' | 'on'>;
+type HelperProcess = Pick<RustHelperProcessAdapter, 'stdin' | 'stdout' | 'stderr' | 'kill' | 'on'>;
 
 export interface BridgeCensusClientOptions {
   spawnHelper?: () => HelperProcess;
@@ -30,10 +32,16 @@ const HELPER_STOP_TIMEOUT_MS = 250;
 export const BRIDGE_CENSUS_HELPER_RETRY_DELAYS_MS = [5000, 10000, 20000, 40000, 60000] as const;
 
 function spawnCensusHelper(): HelperProcess {
-  return spawn(resolveAudioHelperPath(), ['--bridge-device-server'], {
+  return spawn(resolveBridgeDeviceHelperPath(), ['--bridge-device-server'], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe']
   });
+}
+
+async function listBridges(): Promise<BridgeCensus> {
+  const result = await runBridgeHelper(resolveBridgeDeviceHelperPath(), ['--list-bridges'], QUERY_TIMEOUT_MS, 1024 * 1024);
+  if (result.code !== 0) throw new Error(result.stderr.trim() || result.error || 'The bridge census helper exited.');
+  return parseBridgeCensus(result.stdout);
 }
 
 interface PendingCensus {
@@ -152,8 +160,7 @@ export class BridgeCensusClient implements BridgeCensusPort {
       } catch {
         helper.stop();
         if (this.helper === helper) this.helper = null;
-        // The audio helper ignores options it does not know, so one from
-        // before the server never answers; leave it on the one-shot census.
+        // A helper that has never answered may lack server support.
         this.retryAt = helper.answered
           ? now() + BRIDGE_CENSUS_HELPER_RETRY_DELAYS_MS[Math.min(this.failures, BRIDGE_CENSUS_HELPER_RETRY_DELAYS_MS.length - 1)]
           : Number.POSITIVE_INFINITY;

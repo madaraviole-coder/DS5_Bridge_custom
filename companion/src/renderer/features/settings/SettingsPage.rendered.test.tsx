@@ -8,7 +8,6 @@ import { useSettingsNavigation } from './use-settings-navigation';
 import type { SettingsFocusTarget } from './settings-navigation';
 import type { SettingsPageActions, SettingsPageModel } from './types';
 import { DS5_BRIDGE_DISCORD_URL, DS5_BRIDGE_GITHUB_URL } from './SystemSettings';
-import { KITSUNE_INPUT_PURCHASE_URL, KITSUNE_INPUT_URL } from '../kitsune-promotion';
 
 let root: Root | null = null;
 
@@ -268,16 +267,11 @@ describe('Settings page', () => {
     expect(oldFirmware.textContent).toContain('App v2.0.1 · Firmware update required');
   });
 
-  it('keeps a Kitsune Input card above the links in Help & About', () => {
-    const actions = createActions();
-    const host = render(<Harness model={baseModel()} actions={actions} />);
+  it('keeps the project links in Help & About without the Kitsune promotion', () => {
+    const host = render(<Harness model={baseModel()} actions={createActions()} />);
     act(() => sectionButton(host, 'Help & About').click());
-    const card = host.querySelector<HTMLElement>('.kitsune-support-card')!;
-    expect(card.querySelector('h4')?.textContent).toBe('Consider supporting Kitsune Input');
-    expect(card.compareDocumentPosition(host.querySelector('.settings-menu-link-row')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    act(() => card.querySelector<HTMLButtonElement>('.kitsune-support-get')!.click());
-    act(() => card.querySelector<HTMLButtonElement>('.kitsune-support-learn')!.click());
-    expect(vi.mocked(actions.openExternal).mock.calls).toEqual([[KITSUNE_INPUT_PURCHASE_URL], [KITSUNE_INPUT_URL]]);
+    expect(host.textContent).not.toContain('Kitsune Input');
+    expect(host.querySelectorAll('.settings-menu-link-row')).toHaveLength(2);
   });
 
   it('explains a missing bridge once and keeps bridge settings locked', () => {

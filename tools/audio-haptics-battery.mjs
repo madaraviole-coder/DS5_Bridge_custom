@@ -9,19 +9,21 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 
 const FRAME_PREFIX_BYTES = 2;
 const FRAME_BYTES = 264;
 const HAPTIC_BYTES = 64;
 const DEFAULT_SECONDS = 8;
 const DEFAULT_START_TIMEOUT_MS = 8000;
+const companionRoot = fileURLToPath(new URL('../companion/', import.meta.url));
 
 function usage() {
   return `
 Usage: node tools/audio-haptics-battery.mjs [options]
 
 Options:
-  --helper <path>              AudioHelper.exe path. Auto-detected by default.
+  --helper <path>              ds5-bridge-device.exe path. Auto-detected by default.
   --seconds <n>                Seconds to capture after recording starts. Default: ${DEFAULT_SECONDS}.
   --source <system|app|both>   Source to test. Default: system.
   --mode <stdout,mirror|all>   Transport modes to test. Default: stdout,mirror.
@@ -33,10 +35,10 @@ Options:
   --app-path <path>            App-session source process path.
   --app-exe <name>             App-session source executable.
   --gain <0-200>               Audio haptics gain. Default: 100.
-  --bass-focus <mode>          deep, balanced, punchy, bright. Default: balanced.
-  --response <mode>            soft, balanced, strong. Default: balanced.
-  --attack <mode>              smooth, balanced, sharp. Default: balanced.
-  --release <mode>             smooth, balanced, crisp. Default: balanced.
+  --bass-focus <mode>          deep, balanced, punchy, wide. Default: balanced.
+  --response <mode>            subtle, balanced, strong. Default: balanced.
+  --attack <mode>              soft, balanced, fast, sharp. Default: balanced.
+  --release <mode>             tight, balanced, smooth, long. Default: balanced.
   --json                       Print JSON instead of a compact report.
 `.trim();
 }
@@ -168,14 +170,9 @@ function resolveHelperPath(options) {
     return path.resolve(options.helper);
   }
 
-  const candidates = [
-    path.join(process.cwd(), 'companion', 'native', 'AudioHelper', 'bin', 'publish', 'win-x64', 'AudioHelper.exe'),
-    path.join(process.cwd(), 'companion', 'native', 'AudioHelper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'win-x64', 'AudioHelper.exe'),
-    path.join(process.cwd(), 'companion', 'native', 'AudioHelper', 'bin', 'Debug', 'net9.0-windows10.0.19041.0', 'AudioHelper.exe')
-  ];
-  const helper = candidates.find((candidate) => existsSync(candidate));
-  if (!helper) {
-    throw new Error('AudioHelper.exe was not found. Run "npm run build:audio-helper" from companion or pass --helper.');
+  const helper = path.join(companionRoot, 'native', 'bridge-device', 'target', 'x86_64-pc-windows-msvc', 'release', 'ds5-bridge-device.exe');
+  if (!existsSync(helper)) {
+    throw new Error('ds5-bridge-device.exe was not found. Run "npm run build:bridge-device" from companion or pass --helper.');
   }
   return helper;
 }
@@ -185,12 +182,8 @@ function resolveStimulusPath(options) {
     return path.resolve(options.stimulusPath);
   }
 
-  const candidates = [
-    path.join(process.cwd(), 'companion', 'src', 'renderer', 'assets', 'test-speaker-tone-silence-tail.mp3'),
-    path.join(process.cwd(), 'companion', 'native', 'AudioHelper', 'bin', 'publish', 'win-x64', 'test-speaker-tone-silence-tail.mp3')
-  ];
-  const stimulus = candidates.find((candidate) => existsSync(candidate));
-  if (!stimulus) {
+  const stimulus = path.join(companionRoot, 'src', 'renderer', 'assets', 'test-speaker-tone-silence-tail.mp3');
+  if (!existsSync(stimulus)) {
     throw new Error('Bundled test tone was not found. Pass --stimulus-path.');
   }
   return stimulus;
@@ -198,11 +191,9 @@ function resolveStimulusPath(options) {
 
 function buildCaptureArgs(options, source, mode, appPidOverride) {
   const args = [
+    '--audio-haptics',
     '--device-name',
     options.bridgeDevice,
-    '--source',
-    'render-loopback',
-    '--haptics-only',
     '--haptics-gain',
     `${options.gain}`,
     '--haptics-bass-focus',
@@ -238,7 +229,9 @@ function buildCaptureArgs(options, source, mode, appPidOverride) {
 function startStimulus(helperPath, options) {
   const args = ['--play-test-tone', '--test-audio-path', resolveStimulusPath(options)];
   if (options.stimulusDevice) {
-    args.unshift('--device-name', options.stimulusDevice);
+    args.push('--device-name', options.stimulusDevice);
+  } else {
+    args.push('--default-output');
   }
 
   const child = spawn(helperPath, args, {
@@ -346,16 +339,21 @@ async function runCase(helperPath, options, source, mode) {
 
   await new Promise((resolve) => {
     let runTimer = null;
+    let forceStopTimer = null;
     const startTimer = setTimeout(() => {
       status.unavailable ??= 'recording start timeout';
       stopChild(child);
     }, options.startTimeoutMs);
 
-    child.on('exit', (code, signal) => {
+    child.on('close', (code, signal) => {
       clearTimeout(startTimer);
       if (runTimer) {
         clearTimeout(runTimer);
       }
+      if (forceStopTimer) {
+        clearTimeout(forceStopTimer);
+      }
+      clearInterval(poll);
       status.exitCode = code;
       status.signal = signal;
       resolve();
@@ -365,7 +363,10 @@ async function runCase(helperPath, options, source, mode) {
       if (recordingStartedAt !== null) {
         clearInterval(poll);
         clearTimeout(startTimer);
-        runTimer = setTimeout(() => stopChild(child), options.seconds * 1000);
+        runTimer = setTimeout(() => {
+          child.stdin.end('stop\n');
+          forceStopTimer = setTimeout(() => stopChild(child), 1000);
+        }, options.seconds * 1000);
       }
       if (child.exitCode !== null) {
         clearInterval(poll);

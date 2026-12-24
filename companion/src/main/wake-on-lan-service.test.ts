@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ACK_RESULT } from '../shared/protocol';
-import { WAKE_ON_LAN_OPERATION as OP, wakeOnLanCrc32 } from '../shared/wake-on-lan-protocol';
+import { WAKE_ON_LAN_OPERATION as OP, encodeWakeOnLanConfiguration, wakeOnLanCrc32 } from '../shared/wake-on-lan-protocol';
 import type { WakeOnLanTarget } from '../shared/wake-on-lan-types';
 import {
   WAKE_ON_LAN_CONNECTION_LOST_MESSAGE,
@@ -180,6 +180,7 @@ describe('WakeOnLanService', () => {
     const { bridge, service, targets } = harness();
     const result = await service.configure(input);
     expect(bridge.commands).toEqual([OP.BEGIN, OP.WRITE, OP.WRITE, OP.WRITE, OP.TEST, OP.COMMIT]);
+    expect(bridge.saved).toEqual(encodeWakeOnLanConfiguration(input));
     expect(targets.refreshes).toBe(1);
     expect(result).toMatchObject({
       supported: true, configured: true, enabled: true, ssid: 'Home', country: 'US', targetMac: MAC,
@@ -228,6 +229,35 @@ describe('WakeOnLanService', () => {
       if (operation === OP.BEGIN) setSession({ bridgeId: 'ffeeddccbbaa9988', protocolVersion: '1.24', controllerConnected: false });
     };
     await expect(service.configure(input)).rejects.toThrow(WAKE_ON_LAN_CONNECTION_LOST_MESSAGE);
+    expect(bridge.saved).toBeNull();
+    expect(bridge.commands).not.toContain(OP.ABORT);
+  });
+
+  it('cancels an active validation before the staged network can be committed', async () => {
+    const { bridge, service } = harness();
+    let started!: () => void;
+    let release!: () => void;
+    const validating = new Promise<void>((resolve) => { started = resolve; });
+    const acknowledgment = new Promise<void>((resolve) => { release = resolve; });
+    const originalSend = bridge.send.bind(bridge);
+    bridge.send = async (operation, payload) => {
+      originalSend(operation, payload);
+      if (operation === OP.TEST) {
+        started();
+        await acknowledgment;
+      }
+    };
+    const change = service.configure(input);
+    const canceled = expect(change).rejects.toThrow('The wake operation was canceled.');
+    await validating;
+    try {
+      await service.cancel();
+    } finally {
+      release();
+    }
+    await canceled;
+    expect(bridge.commands).toContain(OP.ABORT);
+    expect(bridge.commands).not.toContain(OP.COMMIT);
     expect(bridge.saved).toBeNull();
   });
 

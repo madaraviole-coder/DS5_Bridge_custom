@@ -16,7 +16,12 @@ import {
   PROTOCOL_MINOR,
   REPORT_ID,
   REPORT_LENGTH,
-  SHORTCUT_EVENT
+  SHORTCUT_EVENT,
+  ProtocolError,
+  buildCommandReport,
+  parseAckReport,
+  parseStatusReport,
+  readReportProtocolVersion
 } from '../shared/protocol';
 
 const hidMock = vi.hoisted(() => {
@@ -27,18 +32,9 @@ const hidMock = vi.hoisted(() => {
     openDevices: new Map<string, MockHidDevice>()
   };
 
-  function HidConstructor(this: unknown, devicePath: string) {
-    const device = state.openDevices.get(devicePath);
-    if (!device) {
-      throw new Error(`Unexpected HID open: ${devicePath}`);
-    }
-    return device;
-  }
-
   return {
     state,
-    devices: vi.fn(() => state.devicesList),
-    HID: vi.fn(HidConstructor)
+    devices: vi.fn(() => state.devicesList)
   };
 });
 
@@ -70,10 +66,13 @@ const audioHelperMock = vi.hoisted(() => ({
   setAudioHelperBridgeTarget: vi.fn()
 }));
 
-vi.mock('node-hid', () => ({
-  default: {
-    devices: hidMock.devices,
-    HID: hidMock.HID
+vi.mock('./hid-discovery-client', () => ({
+  HidDiscoveryClient: class {
+    async listDevices() {
+      return hidMock.devices();
+    }
+
+    stop() {}
   }
 }));
 
@@ -87,6 +86,11 @@ vi.mock('./audio-helper', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./audio-helper')>();
   return {
     ...actual,
+    SystemAudioHapticsEngine: class extends actual.SystemAudioHapticsEngine {
+      override async start(): Promise<void> {
+        throw new Error('The test fixture has no Windows audio endpoint.');
+      }
+    },
     playBridgeHapticsTestPattern: audioHelperMock.playBridgeHapticsTestPattern,
     playBridgeSpeakerTestTone: audioHelperMock.playBridgeSpeakerTestTone,
     listBridges: audioHelperMock.listBridges,
@@ -216,6 +220,44 @@ class MockHidDevice extends EventEmitter {
     super();
   }
 
+  readStatus() {
+    const report = this.getFeatureReport(REPORT_ID.STATUS, REPORT_LENGTH);
+    try {
+      return parseStatusReport(report);
+    } catch (error) {
+      if (error instanceof ProtocolError && error.code === 'bad-version') {
+        Object.assign(error, { reportProtocolVersion: readReportProtocolVersion(report, REPORT_ID.STATUS) });
+      }
+      throw error;
+    }
+  }
+
+  readAck(allowProtocolMismatch: boolean) {
+    return parseAckReport(this.getFeatureReport(REPORT_ID.ACK, REPORT_LENGTH), { allowProtocolMismatch });
+  }
+
+  sendCommandReport(
+    commandId: number, sequence: number, value: number, extraPayload?: ArrayLike<number>, protocolMinor?: number
+  ) {
+    this.sendFeatureReport(buildCommandReport(commandId, sequence, value, extraPayload, { protocolMinor }));
+  }
+
+  async executeCommand(
+    commandId: number, sequence: number, value: number, extraPayload?: ArrayLike<number>,
+    options: { protocolMinor?: number; currentOrOlder?: boolean; deferredAckTimeoutMs?: number } = {}
+  ) {
+    this.sendCommandReport(commandId, sequence, value, extraPayload, options.protocolMinor);
+    let ack = this.readAck(Boolean(options.currentOrOlder));
+    if (options.deferredAckTimeoutMs !== undefined) {
+      const end = Date.now() + options.deferredAckTimeoutMs;
+      while ((ack.commandId !== (commandId & 255) || ack.commandSequence !== sequence) && Date.now() < end) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+        ack = this.readAck(Boolean(options.currentOrOlder));
+      }
+    }
+    return ack;
+  }
+
   getFeatureReport(reportId: number, length: number): number[] {
     expect(length).toBe(REPORT_LENGTH);
     this.featureReportIds.push(reportId);
@@ -226,7 +268,7 @@ class MockHidDevice extends EventEmitter {
       return [...this.status];
     }
     if (reportId === REPORT_ID.ACK) {
-      if (this.ackReadErrorOnce) {
+      if (this.ackReadErrorOnce && this.sentReports.at(-1)?.[7] === COMMAND_ID.ENTER_BOOTLOADER) {
         const error = this.ackReadErrorOnce;
         this.ackReadErrorOnce = null;
         throw error;
@@ -279,7 +321,7 @@ class MockHidDevice extends EventEmitter {
 
   sendFeatureReport(report: number[]): number {
     this.sentReports.push([...report]);
-    if (this.featureReportWriteErrorOnce) {
+    if (this.featureReportWriteErrorOnce && report[7] === COMMAND_ID.ENTER_BOOTLOADER) {
       const error = this.featureReportWriteErrorOnce;
       this.featureReportWriteErrorOnce = null;
       throw error;
@@ -617,8 +659,8 @@ async function flushShortcutActions(service: BridgeService): Promise<void> {
   await (service as unknown as { shortcutActionQueue: Promise<void> }).shortcutActionQueue;
 }
 
-async function flushReapply(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
+async function flushReapply(service: BridgeService): Promise<void> {
+  await (service as unknown as { reapplyWork: Promise<void> | null }).reapplyWork;
 }
 
 async function flushImmediate(): Promise<void> {
@@ -639,7 +681,6 @@ describe('BridgeService', () => {
     hidMock.state.devicesList = [];
     hidMock.state.openDevices.clear();
     hidMock.devices.mockClear();
-    hidMock.HID.mockClear();
     winUsbTransportMock.open.mockClear();
     audioHelperMock.playBridgeHapticsTestPattern.mockClear();
     audioHelperMock.playBridgeSpeakerTestTone.mockClear();
@@ -762,10 +803,14 @@ describe('BridgeService', () => {
     await pollShortcut(service);
 
     device.shortcutReadError = null;
-    (service as unknown as { shortcutFeaturePollRetryAt: number }).shortcutFeaturePollRetryAt = 0;
     device.queueShortcutEvent(SHORTCUT_EVENT.MIC_MUTE_OFF);
-    await pollShortcut(service);
-    await flushImmediate();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 250);
+    try {
+      await pollShortcut(service);
+      await flushShortcutActions(service);
+    } finally {
+      clock.mockRestore();
+    }
 
     expect(service.getSnapshot().settings.micMuted).toBe(false);
   });
@@ -791,6 +836,28 @@ describe('BridgeService', () => {
     runShortcutPoll();
     await flushImmediate();
     expect(reads()).toBe(afterConnect + 1);
+  });
+
+  it('coalesces status ticks while a poll is running and stops the native timer', async () => {
+    const service = serviceFixture();
+    let finishFirst!: () => void;
+    const first = new Promise<void>((resolve) => { finishFirst = resolve; });
+    const run = vi.spyOn(service as unknown as { poll(): Promise<void> }, 'poll')
+      .mockImplementationOnce(() => first)
+      .mockResolvedValue(undefined);
+    try {
+      service.start();
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      expect(run).toHaveBeenCalledTimes(1);
+      finishFirst();
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    } finally {
+      finishFirst();
+      await service.stop();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it('does not start the companion interrupt input read loop', async () => {
@@ -961,7 +1028,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
 
     expect(service.getSnapshot().state).toBe('connected');
     expect(device.sentReports.map((report) => report[7])).toEqual(FULL_REAPPLY_COMMANDS);
@@ -972,7 +1039,7 @@ describe('BridgeService', () => {
       uptimeSeconds: 30
     });
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     expect(device.sentReports).toHaveLength(FULL_REAPPLY_COMMANDS.length);
 
     device.status = statusReport({
@@ -981,7 +1048,7 @@ describe('BridgeService', () => {
       uptimeSeconds: 1
     });
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     expect(device.sentReports).toHaveLength(FULL_REAPPLY_COMMANDS.length * 2);
   });
 
@@ -1014,7 +1081,7 @@ describe('BridgeService', () => {
     };
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     expect(device.sentReports).toHaveLength(FULL_REAPPLY_COMMANDS.length);
     expect(start).toHaveBeenCalledOnce();
 
@@ -1032,9 +1099,9 @@ describe('BridgeService', () => {
       uptimeSeconds: 32
     });
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
 
     expect(device.sentReports).toHaveLength(FULL_REAPPLY_COMMANDS.length * 2);
     expect(start).toHaveBeenCalledTimes(2);
@@ -1079,7 +1146,7 @@ describe('BridgeService', () => {
     };
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
 
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       source: appSource,
@@ -1137,7 +1204,7 @@ describe('BridgeService', () => {
     internals.audioHapticsSessionMonitor = { listSessions, stop: async () => undefined };
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     expect(start).toHaveBeenCalledOnce();
 
     // The app exits; until it returns, the helper reports its session missing.
@@ -1178,7 +1245,7 @@ describe('BridgeService', () => {
     await poll(service);
     expect(service.getSnapshot().settings.micMuted).toBe(true);
 
-    await flushReapply();
+    await flushReapply(service);
     expect(device.sentReports.find((report) => report[7] === COMMAND_ID.SET_MIC_MUTE)?.[9]).toBe(1);
 
     device.status = statusReport({
@@ -1201,7 +1268,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     const lightbarFlags = (from: number) => device.sentReports.slice(from)
       .filter((report) => report[7] === COMMAND_ID.SET_LIGHTBAR_COLOR)
       .map((report) => report[14]);
@@ -1227,7 +1294,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     const micCommands = (from: number) => device.sentReports.slice(from)
       .filter((report) => report[7] === COMMAND_ID.SET_DUPLEX_ENABLED || report[7] === COMMAND_ID.SET_MIC_MUTE)
       .map((report) => [report[7], report[9]]);
@@ -1263,7 +1330,7 @@ describe('BridgeService', () => {
     await poll(service);
     expect(service.getSnapshot().settings.micMuted).toBe(true);
 
-    await flushReapply();
+    await flushReapply(service);
     expect(device.sentReports.find((report) => report[7] === COMMAND_ID.SET_MIC_MUTE)?.[9]).toBe(1);
 
     device.status = statusReport({
@@ -1290,7 +1357,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
 
     expect(device.sentReports.map((report) => report[7])).toEqual(FULL_REAPPLY_COMMANDS);
   });
@@ -1432,7 +1499,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
 
     const events: string[] = [];
     let running = true;
@@ -1940,7 +2007,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     device.sentReports = [];
     let snapshot = await service[method](true);
     expect(device.sentReports.at(-1)?.[7]).toBe(commandId);
@@ -2068,7 +2135,7 @@ describe('BridgeService', () => {
       stop,
       isActive: () => running
     };
-    await flushReapply();
+    await flushReapply(service);
     running = false;
     internals.resetSystemAudioHapticsRecovery();
 
@@ -2299,7 +2366,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     const reapplied = device.sentReports.find((report) => report[7] === COMMAND_ID.SET_DOCK_POWER_OFF_ENABLED);
     expect(reapplied?.[9]).toBe(1);
 
@@ -2323,7 +2390,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
 
     const reapplied = device.sentReports.filter((report) => report[7] === COMMAND_ID.SET_DOCK_POWER_OFF_ENABLED);
     expect(reapplied).toHaveLength(1);
@@ -2387,7 +2454,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     device.sentReports = [];
     const snapshot = await service.setPlayerLedEnabled(false);
 
@@ -2476,7 +2543,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     device.sentReports = [];
     const snapshot = await service.setLightbarRestoreEnabled(false);
 
@@ -2499,7 +2566,7 @@ describe('BridgeService', () => {
     // The firmware keeps running the mode with the app closed, so every
     // reapply restores it.
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     expect(batteryModes(0)).toEqual([2]);
 
     let mark = device.sentReports.length;
@@ -2553,8 +2620,7 @@ describe('BridgeService', () => {
 
     device.queueShortcutEvent(SHORTCUT_EVENT.SLEEP_CONTROLLER);
     await pollShortcut(service);
-    await flushReapply();
-    await flushReapply();
+    await flushShortcutActions(service);
 
     expect(device.sentReports.at(-1)?.[7]).toBe(COMMAND_ID.SLEEP_CONTROLLER);
     expect(device.sentReports.at(-1)?.[9]).toBe(0);
@@ -2594,8 +2660,7 @@ describe('BridgeService', () => {
 
     device.queueShortcutEvent(SHORTCUT_EVENT.CONTROLLER_VOLUME_UP);
     await pollShortcut(service);
-    await flushReapply();
-    await flushReapply();
+    await flushShortcutActions(service);
 
     expect(service.getSnapshot().settings.speakerVolumePercent).toBe(40);
     expect(service.getSnapshot().status?.speakerVolumePercent).toBe(40);
@@ -2631,8 +2696,7 @@ describe('BridgeService', () => {
 
     device.queueShortcutEvent(CHORD_FUNCTION_EVENT_BASE);
     await pollShortcut(service);
-    await flushReapply();
-    await flushReapply();
+    await flushShortcutActions(service);
 
     expect(service.getSnapshot().settings.speakerVolumePercent).toBe(55);
     const volumeCommand = device.sentReports.filter((report) => report[7] === COMMAND_ID.SET_SPEAKER_VOLUME).at(-1);
@@ -2650,7 +2714,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     device.sentReports = [];
     await service.setChordConfiguration([{
       id: 'edge-action',
@@ -2696,7 +2760,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     device.sentReports = [];
 
     const snapshot = await service.setRadialDeadzones(12.4, 99);
@@ -2826,6 +2890,7 @@ describe('BridgeService', () => {
 
     device.queueShortcutEvent(SHORTCUT_EVENT.MIC_MUTE_OFF);
     await pollShortcut(service);
+    await flushShortcutActions(service);
 
     expect(service.getSnapshot().settings.micMuted).toBe(false);
     expect(service.getSnapshot().status?.micMuted).toBe(false);
@@ -2858,7 +2923,7 @@ describe('BridgeService', () => {
 
     device.queueShortcutEvent(SHORTCUT_EVENT.MIC_MUTE_OFF);
     await pollShortcut(service);
-    await flushImmediate();
+    await vi.waitFor(() => expect(keepaliveRefresh).toHaveBeenCalled());
 
     expect(keepaliveRefresh).toHaveBeenCalledWith(true);
     expect(service.getSnapshot().settings.micMuted).toBe(false);
@@ -3094,12 +3159,18 @@ describe('BridgeService', () => {
       hidMock.state.openDevices.set('companion-path', device);
       await poll(service);
 
-      const getDefaultRenderEndpointStatus = vi.fn(() => new Promise<never>(() => undefined));
+      let beginQuery!: () => void;
+      const queryStarted = new Promise<void>((resolve) => { beginQuery = resolve; });
+      const getDefaultRenderEndpointStatus = vi.fn(() => {
+        beginQuery();
+        return new Promise<never>(() => undefined);
+      });
       (service as unknown as {
         getDefaultRenderEndpointStatus: typeof getDefaultRenderEndpointStatus;
       }).getDefaultRenderEndpointStatus = getDefaultRenderEndpointStatus;
 
       const switching = service.setHostPersonaMode('ds4');
+      await queryStarted;
       await vi.advanceTimersByTimeAsync(199);
       expect(device.sentReports.at(-1)?.[7]).not.toBe(COMMAND_ID.SET_HOST_PERSONA);
 
@@ -3319,7 +3390,7 @@ describe('BridgeService', () => {
       hidMock.state.openDevices.set('companion-path', device);
 
       await poll(service);
-      await flushReapply();
+      await flushReapply(service);
       await service.setHostPersonaMode('xbox');
 
       device.status = statusReport({
@@ -4115,6 +4186,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
+    await flushReapply(service);
 
     device.ackReadErrorOnce = new Error('WinUSB bridge GET_REPORT failed: A device attached to the system is not functioning.');
     await service.mountPicoBootloader();
@@ -4161,6 +4233,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
+    await flushReapply(service);
 
     device.featureReportWriteErrorOnce = new Error('WinUSB bridge helper request timed out.');
     await service.mountPicoBootloader();
@@ -4445,7 +4518,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
     device.sentReports = [];
 
     const snapshot = await service.applyPreset('quiet');
@@ -4470,7 +4543,7 @@ describe('BridgeService', () => {
     hidMock.state.openDevices.set('companion-path', device);
 
     await poll(service);
-    await flushReapply();
+    await flushReapply(service);
 
     await service.setHapticsEnabled(false);
     await service.setSpeakerEnabled(false);

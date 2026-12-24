@@ -1,0 +1,34 @@
+[package]
+name = "ds5-bridge-core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+crc32fast = "1"
+hmac = "0.12"
+napi = { version = "=2.16.17", default-features = false, features = ["napi4", "dyn-symbols", "tokio_rt"] }
+napi-derive = "=2.16.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-thread", "net", "sync", "time", "io-util", "process", "macros"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+napi-build = "2"

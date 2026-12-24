@@ -1,7 +1,5 @@
-import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, promises as fsPromises, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 import {
   ACK_RESULT,
@@ -13,18 +11,10 @@ import {
   REPORT_LENGTH,
   CHORD_FUNCTION_EVENT_BASE,
   MAX_CHORD_ASSIGNMENTS,
-  MUTE_KEYBOARD_CHORD_STARTER_FLAG,
-  MUTE_KEYBOARD_HOLD_FLAG,
-  MUTE_KEYBOARD_MODIFIER_MASK,
   ProtocolError,
-  ackUserMessage,
   bluetoothAddressPayload,
   buildChordBindingsPayload,
-  buildCommandReport,
-  buildRadialDeadzonePayload,
-  clampAudioInterleaveValues,
   isChordBindingAllowed,
-  parseAckReport,
   parseAudioDebugReport,
   parseAudioStatsReport,
   parseAudioStatusReport,
@@ -34,17 +24,13 @@ import {
   parseFirmwareLogReport,
   parseCompanionInputReport,
   parseResetEvidenceReport,
-  parseStatusReport,
   readReportProtocolVersion,
   SHORTCUT_EVENT,
   buildButtonRemapPayload,
   buildTouchpadZonePayload,
   buildTurboConfigPayload,
-  hostPersonaModeValue,
-  lightbarBatteryModeValue,
   normalizeChordControllerSettingStepPercent,
-  normalizeBridgePresetId,
-  pollingRateModeValue
+  normalizeBridgePresetId
 } from '../shared/protocol';
 import {
   DEFAULT_TOUCHPAD_SETTINGS,
@@ -56,12 +42,7 @@ import {
 } from '../shared/touchpad-gestures';
 import type {
   AdaptiveTriggerPreviewEffect,
-  AudioReactiveHapticsAttack,
-  AudioReactiveHapticsBassFocus,
   AudioReactiveHapticsConfig,
-  AudioReactiveHapticsMode,
-  AudioReactiveHapticsRelease,
-  AudioReactiveHapticsResponse,
   AudioReactiveHapticsSource,
   AudioDebugEventPayload,
   AudioDebugStatsPayload,
@@ -132,6 +113,7 @@ import { BridgeCensusClient, type BridgeCensusPort } from './bridge-census-clien
 import { claimBridgeContainer, isBridgeOnlyPath, projectBridgeDevices, uniqueIdForCensusRow } from './bridge-order';
 import { CompanionDebugConfig } from './debug-config';
 import { PicoBootloaderAuthorizationCoordinator } from './pico-bootloader-authorization-coordinator';
+import { createBridgePolling, invokeBridgeCore, repairWindowsDevices, workflowCallback } from './bridge-core';
 import { HidDiscoveryClient } from './hid-discovery-client';
 import {
   SettingsStore,
@@ -142,7 +124,10 @@ import {
   normalizeUiThemePreset
 } from './settings-store';
 import { WinUsbCompanionTransport } from './winusb-companion-transport';
-import { WakeOnLanService, wakeOnLanAckError, type WakeOnLanBridgeSession } from './wake-on-lan-service';
+import {
+  WakeOnLanService, WakeOperationError, WAKE_ON_LAN_CONNECTION_LOST_MESSAGE,
+  wakeOnLanAckError, type WakeOnLanBridgeSession
+} from './wake-on-lan-service';
 import { WindowsWakeOnLanTargets, type WakeOnLanTargetsPort } from './wake-on-lan-targets';
 import { WakeOnLanReadinessService } from './wake-on-lan-readiness';
 import { KeyboardInputHelper, type KeyboardInputPort } from './keyboard-input-helper';
@@ -153,13 +138,9 @@ import type {
   WakeOnLanTarget
 } from '../shared/wake-on-lan-types';
 
-const POLL_INTERVAL_MS = 500;
 // A queued Wake-on-LAN command is ACKed on the firmware's next main-loop pass;
 // saving waits for a flash sector erase and program.
 const WAKE_ON_LAN_ACK_TIMEOUT_MS = 1500;
-const SHORTCUT_POLL_INTERVAL_MS = 50;
-const SHORTCUT_POLL_ERROR_RETRY_MS = 250;
-const STICK_INPUT_PREVIEW_LEASE_MS = 1500;
 const AUDIO_STATUS_READ_INTERVAL_MS = 500;
 const AUDIO_DEBUG_READ_INTERVAL_MS = 500;
 const TRIGGER_TRACE_READ_INTERVAL_MS = 250;
@@ -183,7 +164,6 @@ const SYSTEM_AUDIO_HAPTICS_MAX_RETRY_MS = 30000;
 const SYSTEM_AUDIO_HAPTICS_STABLE_MS = 10000;
 const SYSTEM_AUDIO_HAPTICS_APP_CHECK_MS = 1000;
 // SET_LIGHTBAR_COLOR flags byte: save the color without replacing a game's.
-const LIGHTBAR_COLOR_REFRESH_FLAG = 0x01;
 const TEST_HAPTICS_ENDPOINT_WAIT_MS = 5000;
 const TEST_HAPTICS_ENDPOINT_RETRY_MS = 250;
 const TEST_HAPTICS_SWITCHING_MESSAGE =
@@ -209,35 +189,22 @@ const TRIGGER_TRACE_MAX_READS_PER_POLL = 32;
 const FEEDBACK_TRACE_LOG_LINE_LIMIT = 300;
 const FEEDBACK_TRACE_MAX_READS_PER_POLL = 32;
 const FIRMWARE_LOG_MAX_READS_PER_POLL = 64;
-const STARTUP_REAPPLY_MIN_SETTLE_MS = 0;
-const SPEAKER_SETTINGS_AHEAD_MAX_ATTEMPTS = 3;
-const STARTUP_REAPPLY_RETRY_DELAYS_MS = [250, 650, 1300] as const;
 const HOST_PERSONA_TRANSITION_TIMEOUT_MS = 8000;
 const HOST_PERSONA_TRANSITION_SETTLE_MS = 0;
-const HOST_PERSONA_TRANSITION_REDISCOVERY_POLL_MS = 50;
 const HOST_PERSONA_TRANSITION_OPEN_RETRY_MS = 250;
 const HOST_PERSONA_RECONNECT_GRACE_MS = 5000;
 const HOST_PERSONA_DEFAULT_RENDER_CAPTURE_BUDGET_MS = 200;
 const HOST_PERSONA_DEFAULT_RENDER_CACHE_MAX_AGE_MS = 5000;
 const HOST_PERSONA_DEFAULT_RENDER_RESTORE_RETRY_MS = 500;
 const HOST_PERSONA_DEFAULT_RENDER_RESTORE_GRACE_MS = 4000;
-const MIN_IDLE_DISCONNECT_TIMEOUT_MINUTES = 1;
-const MAX_IDLE_DISCONNECT_TIMEOUT_MINUTES = 120;
-const CONTROLLER_POWER_SAVING_CAP_PERCENT = 60;
 const STANDARD_FEEDBACK_GAIN_PERCENT = 200;
-const BOOSTED_FEEDBACK_GAIN_PERCENT = 500;
 const HAPTICS_STEP = 20;
 const SPEAKER_VOLUME_STEP = 10;
 const MIC_VOLUME_STEP = 10;
 const LIGHTBAR_BRIGHTNESS_STEP = 10;
 const TRIGGER_EFFECT_STEP = 10;
-const AUDIO_REACTIVE_HAPTICS_FIXED_GAIN_PERCENT = 100;
-const AUDIO_REACTIVE_HAPTICS_SUPPRESS_CLASSIC_RUMBLE_MODE_FLAG = 0x80;
 const SONY_VENDOR_ID = 0x054c;
 const DUALSENSE_PRODUCT_IDS = new Set([0x0ce6, 0x0df2]);
-const WINDOWS_DEVICE_CLEANUP_RELATIVE_PATH = path.join('tools', 'windows', 'clean-ds5bridge-devices.ps1');
-const POWERSHELL_ERROR_OUTPUT_MAX_CHARS = 8192;
-const CLEANUP_LOG_EXCERPT_MAX_CHARS = 3000;
 type BridgeDiagnosticsWithoutAudioLog = Omit<
   BridgeDiagnostics,
   | 'audioDebugLogPath'
@@ -262,6 +229,7 @@ type CommandOptions = {
   extraPayload?: ArrayLike<number>;
   allowAckTransportLoss?: boolean;
   allowProtocolMismatch?: boolean;
+  expectedTransport?: WinUsbCompanionTransport;
   /**
    * The firmware queues this command and ACKs it from its main loop, so the
    * first ACK read can still hold the previous command's result. Re-read it
@@ -270,7 +238,15 @@ type CommandOptions = {
   deferredAckTimeoutMs?: number;
 };
 
-const DEFERRED_ACK_POLL_MS = 5;
+type FirmwarePlanStep =
+  | { type: 'command'; id: keyof typeof COMMAND_ID; value: number; payload?: number[]; ignoreResult?: boolean; skipRevision?: boolean }
+  | { type: 'speaker-volume'; value: number }
+  | { type: 'lightbar' | 'battery-mode' | 'haptics-gain' | 'classic-rumble-gain' | 'trigger-intensity'
+      | 'audio-haptics' | 'audio-engine' | 'speaker' | 'remap' | 'touchpad' | 'turbo' | 'chords' };
+
+type FirmwarePlan = 'apply' | 'power-saving' | 'feedback' | 'speaker' | 'lightbar';
+type AckDecision = { state: 'ok'; message: null } | { state: 'stale' | 'rejected' | 'unchanged'; message: string };
+
 
 type HostPersonaTransitionState = HostPersonaTransition & {
   settlingUntil: number | null;
@@ -350,47 +326,6 @@ function isDualSenseDevice(device: HidDeviceSummary): boolean {
     && /DualSense/i.test(device.product ?? '');
 }
 
-function parseFirmwareVersion(version: string): { major: number; minor: number; patch: number } | null {
-  const [major = 0, minor = 0, patch = 0] = version.split('.').map((part) => Number.parseInt(part, 10));
-  if (![major, minor, patch].every(Number.isFinite)) {
-    return null;
-  }
-  return { major, minor, patch };
-}
-
-function compareFirmwareVersions(left: string, right: string): number | null {
-  const leftVersion = parseFirmwareVersion(left);
-  const rightVersion = parseFirmwareVersion(right);
-  if (!leftVersion || !rightVersion) {
-    return null;
-  }
-  for (const part of ['major', 'minor', 'patch'] as const) {
-    const delta = leftVersion[part] - rightVersion[part];
-    if (delta !== 0) {
-      return delta;
-    }
-  }
-  return 0;
-}
-
-function isSupportedFirmwareVersion(version: string): boolean {
-  const comparison = compareFirmwareVersions(version, MIN_SUPPORTED_FIRMWARE_VERSION);
-  return comparison !== null && comparison >= 0;
-}
-
-function firmwareUpdateAvailable(
-  version: string
-): BridgeDiagnostics['firmwareUpdateAvailable'] {
-  const comparison = compareFirmwareVersions(version, BUNDLED_FIRMWARE_VERSION);
-  if (comparison === null || comparison >= 0) {
-    return null;
-  }
-  return {
-    currentVersion: version,
-    availableVersion: BUNDLED_FIRMWARE_VERSION
-  };
-}
-
 function isBridgeTransportError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /WinUSB bridge (?:GET_REPORT|SET_REPORT|sendFeatureReport|getFeatureReport) failed/i.test(message)
@@ -432,34 +367,6 @@ function emptyDiagnostics(rawDevices: HidDeviceSummary[]): BridgeDiagnostics {
   };
 }
 
-function parseHexColor(color: string): { hex: string; red: number; green: number; blue: number } {
-  const hex = /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : '#0000ff';
-  return {
-    hex,
-    red: Number.parseInt(hex.slice(1, 3), 16),
-    green: Number.parseInt(hex.slice(3, 5), 16),
-    blue: Number.parseInt(hex.slice(5, 7), 16)
-  };
-}
-
-function muteButtonModeValue(mode: MuteButtonMode): number {
-  if (mode === 'keyboard') return 1;
-  if (mode === 'quiet') return 2;
-  if (mode === 'chord') return 3;
-  return 0;
-}
-
-function encodeMuteKeyboardOptions(
-  modifiers: number,
-  behavior: MuteKeyboardBehavior,
-  chordStarterEnabled = false
-): number {
-  const modifierBits = Math.max(0, Math.min(MUTE_KEYBOARD_MODIFIER_MASK, Math.round(modifiers)));
-  return modifierBits
-    | (behavior === 'hold' ? MUTE_KEYBOARD_HOLD_FLAG : 0)
-    | (chordStarterEnabled ? MUTE_KEYBOARD_CHORD_STARTER_FLAG : 0);
-}
-
 function triggerTestModeValue(mode: TriggerTestMode): number {
   if (mode === 'weapon') return 1;
   if (mode === 'vibration') return 2;
@@ -472,63 +379,6 @@ function triggerTestTargetValue(target: TriggerTestTarget): number {
   return 0;
 }
 
-function audioReactiveHapticsModeValue(mode: AudioReactiveHapticsMode): number {
-  return mode === 'replace' ? 1 : 0;
-}
-
-function audioReactiveHapticsBassFocusValue(focus: AudioReactiveHapticsBassFocus): number {
-  switch (focus) {
-    case 'deep':
-      return 0;
-    case 'punchy':
-      return 2;
-    case 'wide':
-      return 3;
-    case 'balanced':
-    default:
-      return 1;
-  }
-}
-
-function audioReactiveHapticsResponseValue(response: AudioReactiveHapticsResponse): number {
-  switch (response) {
-    case 'subtle':
-      return 0;
-    case 'strong':
-      return 2;
-    case 'balanced':
-    default:
-      return 1;
-  }
-}
-
-function audioReactiveHapticsAttackValue(attack: AudioReactiveHapticsAttack): number {
-  switch (attack) {
-    case 'soft':
-      return 0;
-    case 'fast':
-      return 2;
-    case 'sharp':
-      return 3;
-    case 'balanced':
-    default:
-      return 1;
-  }
-}
-
-function audioReactiveHapticsReleaseValue(release: AudioReactiveHapticsRelease): number {
-  switch (release) {
-    case 'tight':
-      return 0;
-    case 'smooth':
-      return 2;
-    case 'long':
-      return 3;
-    case 'balanced':
-    default:
-      return 1;
-  }
-}
 
 function normalizeTriggerTestMode(mode: unknown): TriggerTestMode {
   if (mode === 'weapon' || mode === 'vibration') {
@@ -564,52 +414,6 @@ function normalizeAdaptiveTriggerPreviewEffect(
   };
 }
 
-function normalizePollingRateMode(mode: PollingRateMode): PollingRateMode {
-  if (mode === '250' || mode === '500') {
-    return mode;
-  }
-  return '1000';
-}
-
-function normalizeAudioReactiveHapticsMode(mode: unknown): AudioReactiveHapticsMode {
-  return mode === 'replace' ? 'replace' : 'mix';
-}
-
-function normalizeAudioReactiveHapticsSource(source: unknown): AudioReactiveHapticsSource {
-  if (source === 'controller-audio' || source === 'system-audio') {
-    return source;
-  }
-  if (!source || typeof source !== 'object') {
-    return 'system-audio';
-  }
-  const candidate = source as Partial<Extract<AudioReactiveHapticsSource, { kind: 'app-session' }>>;
-  if (candidate.kind !== 'app-session') {
-    return 'system-audio';
-  }
-  const processId = Number.isFinite(candidate.processId)
-    ? Math.max(0, Math.round(candidate.processId!))
-    : 0;
-  const displayName = normalizeOptionalString(candidate.displayName);
-  const executableName = normalizeOptionalString(candidate.executableName);
-  const processPath = normalizeOptionalString(candidate.processPath);
-  if (processId <= 0 && !processPath && !executableName) {
-    return 'system-audio';
-  }
-  return {
-    kind: 'app-session',
-    processId,
-    ...(displayName ? { displayName } : {}),
-    ...(executableName ? { executableName } : {}),
-    ...(processPath ? { processPath } : {}),
-    ...(normalizeOptionalString(candidate.sessionIdentifier) ? { sessionIdentifier: normalizeOptionalString(candidate.sessionIdentifier) } : {}),
-    ...(normalizeOptionalString(candidate.sessionInstanceIdentifier) ? { sessionInstanceIdentifier: normalizeOptionalString(candidate.sessionInstanceIdentifier) } : {})
-  };
-}
-
-function normalizeOptionalString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
 function audioReactiveHapticsSourceKey(source: AudioReactiveHapticsSource): string {
   if (source === 'controller-audio' || source === 'system-audio') {
     return source;
@@ -625,59 +429,6 @@ function audioReactiveHapticsSourceKey(source: AudioReactiveHapticsSource): stri
 
 function cloneAudioHapticsSessions(sessions: AudioHapticsSession[]): AudioHapticsSession[] {
   return sessions.map((session) => ({ ...session }));
-}
-
-function normalizeAudioReactiveHapticsBassFocus(focus: unknown): AudioReactiveHapticsBassFocus {
-  if (focus === 'deep' || focus === 'punchy' || focus === 'wide') {
-    return focus;
-  }
-  return 'balanced';
-}
-
-function normalizeAudioReactiveHapticsResponse(response: unknown): AudioReactiveHapticsResponse {
-  if (response === 'subtle' || response === 'strong') {
-    return response;
-  }
-  return 'balanced';
-}
-
-function normalizeAudioReactiveHapticsAttack(attack: unknown): AudioReactiveHapticsAttack {
-  if (attack === 'soft' || attack === 'fast' || attack === 'sharp') {
-    return attack;
-  }
-  return 'balanced';
-}
-
-function normalizeAudioReactiveHapticsRelease(release: unknown): AudioReactiveHapticsRelease {
-  if (release === 'tight' || release === 'smooth' || release === 'long') {
-    return release;
-  }
-  return 'balanced';
-}
-
-function normalizeAudioReactiveHapticsConfig(
-  config: Partial<AudioReactiveHapticsConfig>,
-  settings: CompanionSettings
-): AudioReactiveHapticsConfig {
-  return {
-    enabled: typeof config.enabled === 'boolean' ? config.enabled : settings.audioReactiveHapticsEnabled,
-    source: normalizeAudioReactiveHapticsSource(config.source ?? settings.audioReactiveHapticsSource),
-    mode: normalizeAudioReactiveHapticsMode(config.mode ?? settings.audioReactiveHapticsMode),
-    gainPercent: Number.isFinite(config.gainPercent ?? settings.audioReactiveHapticsGainPercent)
-      ? Math.max(0, Math.min(200, Math.round(config.gainPercent ?? settings.audioReactiveHapticsGainPercent)))
-      : AUDIO_REACTIVE_HAPTICS_FIXED_GAIN_PERCENT,
-    bassFocus: normalizeAudioReactiveHapticsBassFocus(config.bassFocus ?? settings.audioReactiveHapticsBassFocus),
-    response: normalizeAudioReactiveHapticsResponse(config.response ?? settings.audioReactiveHapticsResponse),
-    attack: normalizeAudioReactiveHapticsAttack(config.attack ?? settings.audioReactiveHapticsAttack),
-    release: normalizeAudioReactiveHapticsRelease(config.release ?? settings.audioReactiveHapticsRelease)
-  };
-}
-
-function normalizeIdleDisconnectTimeoutMinutes(minutes: number): number {
-  return Math.max(
-    MIN_IDLE_DISCONNECT_TIMEOUT_MINUTES,
-    Math.min(MAX_IDLE_DISCONNECT_TIMEOUT_MINUTES, Math.round(minutes))
-  );
 }
 
 function customSettingUpdate(update: Partial<CompanionSettings>): Partial<CompanionSettings> {
@@ -1190,133 +941,6 @@ function delay(milliseconds: number): Promise<void> {
   });
 }
 
-function quotePowerShellString(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
-function quoteWindowsCommandArgument(value: string): string {
-  if (!/[\s"]/.test(value)) {
-    return value;
-  }
-  return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/g, '$&$&')}"`;
-}
-
-function createWindowsDeviceCleanupLogPath(): string {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  return path.join(tmpdir(), `ds5-bridge-device-cleanup-${process.pid}-${stamp}.log`);
-}
-
-function createWindowsDeviceCleanupRunnerPath(): string {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  return path.join(tmpdir(), `ds5-bridge-device-cleanup-runner-${process.pid}-${stamp}.ps1`);
-}
-
-function readCleanupLogExcerpt(logPath: string): string {
-  try {
-    if (!existsSync(logPath)) {
-      return '';
-    }
-    const text = readFileSync(logPath, 'utf8').trim();
-    if (text.length <= CLEANUP_LOG_EXCERPT_MAX_CHARS) {
-      return text;
-    }
-    return text.slice(-CLEANUP_LOG_EXCERPT_MAX_CHARS);
-  } catch {
-    return '';
-  }
-}
-
-function buildWindowsDeviceCleanupRunnerScript(scriptPath: string, logPath: string): string {
-  const quotedScriptPath = quotePowerShellString(scriptPath);
-  const quotedLogPath = quotePowerShellString(logPath);
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    `$logPath = ${quotedLogPath}`,
-    `$scriptPath = ${quotedScriptPath}`,
-    'try {',
-    "  \"DS5 Bridge emergency cleanup started: $(Get-Date -Format o)\" | Out-File -LiteralPath $logPath -Encoding UTF8",
-    '  & $scriptPath -Apply -IncludeBluetooth -RepeatUntilClean -Force -Confirm:$false *>&1 | Tee-Object -FilePath $logPath -Append',
-    '  $exitCode = if ($null -eq $global:LASTEXITCODE) { 0 } else { $global:LASTEXITCODE }',
-    "  \"DS5 Bridge emergency cleanup exited: $exitCode\" | Out-File -LiteralPath $logPath -Encoding UTF8 -Append",
-    '  exit $exitCode',
-    '} catch {',
-    '  $message = if ($_.Exception) { $_.Exception.Message } else { $_ | Out-String }',
-    "  \"ERROR: $message\" | Out-File -LiteralPath $logPath -Encoding UTF8 -Append",
-    '  $_ | Out-String | Out-File -LiteralPath $logPath -Encoding UTF8 -Append',
-    '  exit 1',
-    '}'
-  ].join('\r\n');
-}
-
-function resolveWindowsDeviceCleanupScriptPath(): string {
-  const packagedCandidate = process.resourcesPath
-    ? path.join(process.resourcesPath, WINDOWS_DEVICE_CLEANUP_RELATIVE_PATH)
-    : null;
-  const candidates = [
-    packagedCandidate,
-    path.resolve(process.cwd(), WINDOWS_DEVICE_CLEANUP_RELATIVE_PATH),
-    path.resolve(process.cwd(), '..', WINDOWS_DEVICE_CLEANUP_RELATIVE_PATH),
-    path.resolve(__dirname, '..', '..', '..', WINDOWS_DEVICE_CLEANUP_RELATIVE_PATH),
-    path.resolve(__dirname, '..', '..', '..', '..', WINDOWS_DEVICE_CLEANUP_RELATIVE_PATH)
-  ].filter((candidate): candidate is string => Boolean(candidate));
-
-  const scriptPath = candidates.find((candidate) => existsSync(candidate));
-  if (!scriptPath) {
-    throw new Error('Windows device cleanup script is missing.');
-  }
-  return scriptPath;
-}
-
-async function runElevatedWindowsDeviceCleanup(scriptPath: string, logPath: string): Promise<void> {
-  const runnerPath = createWindowsDeviceCleanupRunnerPath();
-  writeFileSync(runnerPath, buildWindowsDeviceCleanupRunnerScript(scriptPath, logPath), 'utf8');
-  const cleanupArguments = [
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    runnerPath
-  ].map(quoteWindowsCommandArgument).join(' ');
-  const command = [
-    "$ErrorActionPreference = 'Stop';",
-    `$process = Start-Process -FilePath ${quotePowerShellString('powershell.exe')} -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ${quotePowerShellString(cleanupArguments)};`,
-    'exit $process.ExitCode'
-  ].join(' ');
-
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-Command',
-      command
-    ], {
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
-    let output = '';
-    const appendOutput = (chunk: Buffer) => {
-      output += chunk.toString('utf8');
-      if (output.length > POWERSHELL_ERROR_OUTPUT_MAX_CHARS) {
-        output = output.slice(-POWERSHELL_ERROR_OUTPUT_MAX_CHARS);
-      }
-    };
-    child.stdout.on('data', appendOutput);
-    child.stderr.on('data', appendOutput);
-    child.on('error', reject);
-    child.on('exit', (code) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      const logExcerpt = readCleanupLogExcerpt(logPath);
-      const details = logExcerpt || output.trim();
-      const suffix = details ? `\n\n${details}` : ` See log: ${logPath}. Runner: ${runnerPath}`;
-      reject(new Error(`Windows device cleanup failed.${suffix}`));
-    });
-  });
-}
-
 export class BridgeService extends EventEmitter {
   private device: WinUsbCompanionTransport | null = null;
   private readonly bridgeCensusSource: BridgeCensusPort = new BridgeCensusClient();
@@ -1338,13 +962,9 @@ export class BridgeService extends EventEmitter {
   private connectedControllerMac: string | null = null;
   private bindingAppliedForMac: string | null = null;
   private devicePath: string | null = null;
-  private pollTimer: NodeJS.Timeout | null = null;
-  private hostPersonaTransitionPollTimer: NodeJS.Timeout | null = null;
-  private pollInFlight = false;
-  private pollAgainRequested = false;
-  private shortcutPollTimer: NodeJS.Timeout | null = null;
-  private shortcutPollInFlight = false;
-  private stickInputPreviewLeaseUntil = 0;
+  private readonly polling = createBridgePolling();
+  private stopping = false;
+  private reapplyWork: Promise<void> | null = null;
   private stickInputPreview: StickInputPreviewPayload | null = null;
   private readonly systemAudioHapticsEngine = new SystemAudioHapticsEngine();
   private readonly audioHapticsSessionMonitor = new AudioHapticsSessionMonitor();
@@ -1361,21 +981,6 @@ export class BridgeService extends EventEmitter {
   private audioHapticsSessionListInFlightKey: string | null = null;
   private snapshot: BridgeSnapshot;
   private lastEmittedSnapshotSignature: string | null = null;
-  private commandSequence = 0;
-  private lastUptimeSeconds: number | null = null;
-  private sessionKey: string | null = null;
-  private sessionPath: string | null = null;
-  private reappliedSessionKey: string | null = null;
-  private controllerConnected = false;
-  private controllerConnectedSince = 0;
-  private reapplyAttempt = 0;
-  private nextReapplyAt = 0;
-  private reapplyGeneration = 0;
-  private activeReapplyGeneration: number | null = null;
-  /** The bridge already has the speaker settings in this session, sent ahead or by a full re-send. */
-  private bridgeHasSpeakerSettings = false;
-  private speakerSettingsAheadAttempts = 0;
-  private pollPausedUntil = 0;
   private readonly audioDebugLogPath: string | null = null;
   private firmwareLogPath: string | null = null;
   private firmwareLogEnabled: boolean | null = null;
@@ -1403,7 +1008,6 @@ export class BridgeService extends EventEmitter {
   private hapticsTestInFlight: Promise<BridgeSnapshot> | null = null;
   private hapticsTestActive = false;
   private systemAudioHapticsPassthroughActive = false;
-  private commandQueue: Promise<unknown> = Promise.resolve();
   private lastAudioStatusReadAt = 0;
   private lastAudioDebugReadAt = 0;
   private lastTriggerTraceReadAt = 0;
@@ -1418,7 +1022,6 @@ export class BridgeService extends EventEmitter {
   /** Set while the connect toast waits for the first battery level. */
   private connectToastDeadline: number | null = null;
   private lowBatteryToastActive = false;
-  private shortcutFeaturePollRetryAt = 0;
   private resetEvidence: ResetEvidencePayload | null = null;
   private shortcutActionQueue: Promise<void> = Promise.resolve();
   private readonly shortcutActionHandlers: Partial<Record<ShortcutEvent, () => Promise<void>>> = {
@@ -1441,8 +1044,8 @@ export class BridgeService extends EventEmitter {
     super();
     this.wakeOnLan = new WakeOnLanService({
       session: () => this.wakeOnLanSession(),
-      read: () => this.readWakeOnLanStatus(),
-      send: (operation, payload) => this.sendWakeOnLanCommand(operation, payload),
+      read: (bridgeId) => this.readWakeOnLanStatus(bridgeId),
+      send: (operation, payload, bridgeId) => this.sendWakeOnLanCommand(operation, payload, bridgeId),
       targets: wakeOnLanTargets,
       now: () => Date.now(),
       delay: (milliseconds) => new Promise<void>((resolve) => {
@@ -1500,17 +1103,13 @@ export class BridgeService extends EventEmitter {
   }
 
   private enqueueShortcutEvent(event: InputShortcutEvent): void {
-    this.shortcutActionQueue = this.shortcutActionQueue
-      .catch(() => {
-        // Keep later shortcut events alive after a failed command.
-      })
-      .then(() => this.dispatchInputShortcutAction(event));
+    this.shortcutActionQueue = this.enqueueBridgeEffect('shortcut', () => this.dispatchInputShortcutAction(event))
+      .catch(() => { /* A failed action must leave later shortcut events active. */ });
   }
 
   private async pollShortcutEvent(): Promise<void> {
     const now = Date.now();
-    if (this.stickInputPreviewLeaseUntil > 0 && this.stickInputPreviewLeaseUntil <= now) {
-      this.stickInputPreviewLeaseUntil = 0;
+    if (this.polling.expirePreview(now)) {
       if (this.stickInputPreview !== null) {
         this.stickInputPreview = null;
         this.emitSnapshot();
@@ -1518,19 +1117,19 @@ export class BridgeService extends EventEmitter {
     }
 
     const device = this.device;
-    if (!device || now < this.shortcutFeaturePollRetryAt) {
+    if (!device || !this.polling.shortcutReadDue(now)) {
       return;
     }
     try {
       const input = parseCompanionInputReport(
         await device.getFeatureReport(REPORT_ID.INPUT, REPORT_LENGTH)
       );
-      this.shortcutFeaturePollRetryAt = 0;
+      this.polling.shortcutReadCompleted();
       const event = parseShortcutEvent(input.shortcutEvent);
       if (event !== null) {
         this.enqueueShortcutEvent(event);
       }
-      if (this.stickInputPreviewLeaseUntil > now) {
+      if (this.polling.previewActive(now)) {
         const nextPreview = input.stickPreview;
         if (
           nextPreview?.sequence !== this.stickInputPreview?.sequence
@@ -1548,7 +1147,7 @@ export class BridgeService extends EventEmitter {
       // disconnected on its own. Keep retrying so one transient control
       // transfer failure does not leave controller shortcuts on the slow
       // status-poll path.
-      this.shortcutFeaturePollRetryAt = Date.now() + SHORTCUT_POLL_ERROR_RETRY_MS;
+      this.polling.shortcutReadCompleted(Date.now());
     }
   }
 
@@ -1582,26 +1181,21 @@ export class BridgeService extends EventEmitter {
   }
 
   start(): void {
-    this.runPoll();
-    this.pollTimer = setInterval(() => {
-      this.runPoll();
-    }, POLL_INTERVAL_MS);
-    this.runShortcutPoll();
-    this.shortcutPollTimer = setInterval(() => {
-      this.runShortcutPoll();
-    }, SHORTCUT_POLL_INTERVAL_MS);
+    this.stopping = false;
+    this.polling.start(workflowCallback((operation, input) => {
+      switch (operation) {
+        case 'status': return this.poll();
+        case 'shortcut': return this.runShortcutPoll();
+        case 'error': return this.publishError(new Error(String(input)));
+        default: throw new Error(`Unknown polling callback: ${operation}`);
+      }
+    }, () => true));
   }
 
   async stop(): Promise<void> {
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
-    this.clearHostPersonaTransitionPollTimer();
-    if (this.shortcutPollTimer) {
-      clearInterval(this.shortcutPollTimer);
-      this.shortcutPollTimer = null;
-    }
+    this.stopping = true;
+    this.polling.stop();
+    this.polling.resetSession(true);
 
     // A running Wake-on-LAN change stops at its next step; the firmware owns
     // the radio teardown and drops unsaved staging on its own deadline.
@@ -1612,13 +1206,14 @@ export class BridgeService extends EventEmitter {
     this.gameProfileMonitor.stop();
     this.hidDiscovery.stop();
     this.closeDevice();
+    await this.reapplyWork;
   }
 
   getSnapshot(): BridgeSnapshot {
     return structuredClone({
       ...this.snapshot,
       activeGame: this.currentActiveGame,
-      stickInputPreview: this.stickInputPreviewLeaseUntil > Date.now()
+      stickInputPreview: this.polling.previewActive(Date.now())
         ? this.stickInputPreview
         : null,
       bootloaderConfirmation: this.bootloaderConfirmation
@@ -1626,13 +1221,13 @@ export class BridgeService extends EventEmitter {
   }
 
   requestStickInputPreview(): BridgeSnapshot {
-    this.stickInputPreviewLeaseUntil = Date.now() + STICK_INPUT_PREVIEW_LEASE_MS;
+    this.polling.renewPreview(Date.now());
     return this.getSnapshot();
   }
 
   releaseStickInputPreview(): BridgeSnapshot {
     const hadPreview = this.stickInputPreview !== null;
-    this.stickInputPreviewLeaseUntil = 0;
+    this.polling.releasePreview();
     this.stickInputPreview = null;
     if (hadPreview) {
       this.emitSnapshot();
@@ -1737,83 +1332,31 @@ export class BridgeService extends EventEmitter {
   }
 
   async repairWindowsDeviceCache(): Promise<WindowsDeviceCleanupResult> {
-    if (this.snapshot.status?.controllerConnected) {
-      throw new Error('Disconnect the controller from the bridge before running emergency device repair.');
-    }
-    if (process.platform !== 'win32') {
-      throw new Error('Windows device repair is only available on Windows.');
-    }
-
-    const scriptPath = resolveWindowsDeviceCleanupScriptPath();
-    const logPath = createWindowsDeviceCleanupLogPath();
-    await runElevatedWindowsDeviceCleanup(scriptPath, logPath);
-    return {
-      scriptPath,
-      logPath,
-      includedBluetooth: true,
-      message: 'Emergency device repair completed. Reconnect the bridge after Windows settles; pair DualSense controllers to Windows again if you use them directly over Bluetooth.'
-    };
+    return repairWindowsDevices(
+      Boolean(this.snapshot.status?.controllerConnected),
+      process.resourcesPath,
+      path.resolve(__dirname, '..', '..', '..')
+    );
   }
 
   pausePollingFor(milliseconds: number): void {
-    this.pollPausedUntil = Math.max(this.pollPausedUntil, Date.now() + milliseconds);
+    this.polling.pauseUntil(Date.now() + milliseconds);
   }
 
-  private runPoll(): void {
-    if (this.pollInFlight) {
-      this.pollAgainRequested = true;
-      return;
+  private async runShortcutPoll(): Promise<void> {
+    if (this.polling.shortcutsAllowed()) {
+      await this.pollShortcutEvent();
     }
-    this.pollInFlight = true;
-    this.poll()
-      .catch((error) => this.publishError(error))
-      .finally(() => {
-        this.pollInFlight = false;
-        if (this.pollAgainRequested && this.pollTimer) {
-          this.pollAgainRequested = false;
-          this.runPoll();
-        } else {
-          this.pollAgainRequested = false;
-        }
-      });
-  }
-
-  private runShortcutPoll(): void {
-    if (this.shortcutPollInFlight) {
-      return;
-    }
-    // Shortcut events and the stick preview come from the controller. With
-    // none connected, every 500 ms status poll already reads the report, so
-    // the 20 Hz timer would only repeat it.
-    if (this.snapshot.status && !this.snapshot.status.controllerConnected) {
-      return;
-    }
-    this.shortcutPollInFlight = true;
-    this.pollShortcutEvent()
-      .catch((error) => this.publishError(error))
-      .finally(() => {
-        this.shortcutPollInFlight = false;
-      });
   }
 
   private scheduleHostPersonaTransitionPoll(): void {
-    if (!this.pollTimer || !this.isHostPersonaTransitionActive() || this.hostPersonaTransitionPollTimer) {
-      return;
+    if (this.isHostPersonaTransitionActive()) {
+      this.polling.scheduleRediscovery();
     }
-    this.hostPersonaTransitionPollTimer = setTimeout(() => {
-      this.hostPersonaTransitionPollTimer = null;
-      if (this.isHostPersonaTransitionActive()) {
-        this.runPoll();
-      }
-    }, HOST_PERSONA_TRANSITION_REDISCOVERY_POLL_MS);
   }
 
   private clearHostPersonaTransitionPollTimer(): void {
-    if (!this.hostPersonaTransitionPollTimer) {
-      return;
-    }
-    clearTimeout(this.hostPersonaTransitionPollTimer);
-    this.hostPersonaTransitionPollTimer = null;
+    this.polling.clearRediscovery();
   }
 
   private withAudioDebugDiagnostics(diagnostics: BridgeDiagnosticsWithoutAudioLog): BridgeDiagnostics {
@@ -2036,25 +1579,25 @@ export class BridgeService extends EventEmitter {
     if (!transition) {
       return null;
     }
-    // The firmware reports the new persona as soon as it takes the command,
-    // then reattaches USB a moment later. Only a status read on a transport
-    // opened after the switch, on a path that is not another persona's,
-    // means the bridge is back as the new persona.
-    if (
-      status.hostPersonaMode === transition.to
-      && this.deviceOpenGeneration > transition.openGeneration
-      && !pathShowsOtherHostPersona(this.devicePath, transition.to)
-    ) {
-      if (transition.settlingUntil === null) {
-        transition.settlingUntil = now + HOST_PERSONA_TRANSITION_SETTLE_MS;
+    const result = invokeBridgeCore<Pick<HostPersonaTransitionState, 'settlingUntil' | 'completedAt' | 'reconnectingUntil'> | null>(
+      'connection.persona', {
+        transition,
+        mode: status.hostPersonaMode,
+        generation: this.deviceOpenGeneration,
+        wrongPath: pathShowsOtherHostPersona(this.devicePath, transition.to),
+        now,
+        settleMs: HOST_PERSONA_TRANSITION_SETTLE_MS,
+        reconnectMs: HOST_PERSONA_RECONNECT_GRACE_MS
       }
-      if (now >= transition.settlingUntil) {
-        if (transition.completedAt === null) {
-          transition.completedAt = now;
-          transition.reconnectingUntil = now + HOST_PERSONA_RECONNECT_GRACE_MS;
-          this.completedHostPersonaMode = transition.to;
-          this.clearHostPersonaTransitionPollTimer();
-        }
+    );
+    if (result) {
+      const newlyCompleted = transition.completedAt === null && result.completedAt !== null;
+      Object.assign(transition, result);
+      if (newlyCompleted) {
+        this.completedHostPersonaMode = transition.to;
+        this.clearHostPersonaTransitionPollTimer();
+      }
+      if (transition.completedAt !== null) {
         return null;
       }
     }
@@ -2376,52 +1919,55 @@ export class BridgeService extends EventEmitter {
     }
   }
 
-  private isControllerPowerSavingActive(settings: CompanionSettings): boolean {
-    return settings.controllerPowerSavingEnabled && Boolean(this.audioStatus?.headsetPlugged);
+  private audioControls(settings: CompanionSettings) {
+    return invokeBridgeCore<{
+      powerSaving: boolean; gainLimit: number; hapticsGain: number; classicGain: number;
+      triggerIntensity: number; brightness: number; batteryMode: number; systemHaptics: boolean;
+      firmwareHaptics: number; hapticsPayload: number[];
+    }>('audio.controls', {
+      settings: {
+        controllerPowerSavingEnabled: settings.controllerPowerSavingEnabled,
+        feedbackBoostEnabled: settings.feedbackBoostEnabled,
+        hapticsEnabled: settings.hapticsEnabled,
+        hapticsGainPercent: settings.hapticsGainPercent,
+        classicRumbleEnabled: settings.classicRumbleEnabled,
+        classicRumbleGainPercent: settings.classicRumbleGainPercent,
+        adaptiveTriggersEnabled: settings.adaptiveTriggersEnabled,
+        triggerEffectIntensityPercent: settings.triggerEffectIntensityPercent,
+        lightbarEnabled: settings.lightbarEnabled,
+        lightbarBrightnessPercent: settings.lightbarBrightnessPercent,
+        lightbarBatteryMode: settings.lightbarBatteryMode,
+        audioReactiveHapticsEnabled: settings.audioReactiveHapticsEnabled,
+        audioReactiveHapticsMode: settings.audioReactiveHapticsMode,
+        audioReactiveHapticsGainPercent: settings.audioReactiveHapticsGainPercent,
+        audioReactiveHapticsBassFocus: settings.audioReactiveHapticsBassFocus,
+        audioReactiveHapticsResponse: settings.audioReactiveHapticsResponse,
+        audioReactiveHapticsAttack: settings.audioReactiveHapticsAttack,
+        audioReactiveHapticsRelease: settings.audioReactiveHapticsRelease
+      },
+      headset: Boolean(this.audioStatus?.headsetPlugged),
+      passthrough: this.systemAudioHapticsPassthroughActive
+    });
   }
 
-  private capForControllerPowerSaving(value: number, settings: CompanionSettings): number {
-    return this.isControllerPowerSavingActive(settings)
-      ? Math.min(value, CONTROLLER_POWER_SAVING_CAP_PERCENT)
-      : value;
+  private isControllerPowerSavingActive(settings: CompanionSettings): boolean {
+    return this.audioControls(settings).powerSaving;
   }
 
   private feedbackGainMax(settings: CompanionSettings): number {
-    return settings.feedbackBoostEnabled ? BOOSTED_FEEDBACK_GAIN_PERCENT : STANDARD_FEEDBACK_GAIN_PERCENT;
-  }
-
-  private capForFeedbackBoost(value: number, settings: CompanionSettings): number {
-    return Math.min(value, this.feedbackGainMax(settings));
+    return this.audioControls(settings).gainLimit;
   }
 
   private effectiveHapticsGain(settings: CompanionSettings): number {
-    return settings.hapticsEnabled
-      ? this.capForControllerPowerSaving(this.capForFeedbackBoost(settings.hapticsGainPercent, settings), settings)
-      : 0;
+    return this.audioControls(settings).hapticsGain;
   }
 
   private effectiveClassicRumbleGain(settings: CompanionSettings): number {
-    return settings.classicRumbleEnabled
-      ? this.capForControllerPowerSaving(this.capForFeedbackBoost(settings.classicRumbleGainPercent, settings), settings)
-      : 0;
+    return this.audioControls(settings).classicGain;
   }
 
   private effectiveTriggerEffectIntensity(settings: CompanionSettings): number {
-    return settings.adaptiveTriggersEnabled
-      ? this.capForControllerPowerSaving(settings.triggerEffectIntensityPercent, settings)
-      : 0;
-  }
-
-  private audioReactiveHapticsCommandEnabled(settings: CompanionSettings): boolean {
-    return settings.hapticsEnabled
-      && settings.audioReactiveHapticsEnabled
-      && this.systemAudioHapticsPassthroughActive;
-  }
-
-  private audioReactiveHapticsSuppressesClassicRumble(settings: CompanionSettings): boolean {
-    return settings.hapticsEnabled
-      && settings.audioReactiveHapticsEnabled
-      && settings.audioReactiveHapticsMode === 'replace';
+    return this.audioControls(settings).triggerIntensity;
   }
 
   private audioReactiveHapticsSupported(): boolean {
@@ -2433,8 +1979,7 @@ export class BridgeService extends EventEmitter {
   }
 
   private systemAudioHapticsDesired(settings: CompanionSettings): boolean {
-    return settings.hapticsEnabled
-      && settings.audioReactiveHapticsEnabled;
+    return this.audioControls(settings).systemHaptics;
   }
 
   private systemAudioHapticsConfig(settings: CompanionSettings): SystemAudioHapticsConfig {
@@ -2448,25 +1993,6 @@ export class BridgeService extends EventEmitter {
     };
   }
 
-  private audioReactiveHapticsCommandPayload(settings: CompanionSettings): number[] {
-    const gain = Math.max(0, Math.min(200, Math.round(settings.audioReactiveHapticsGainPercent)));
-    const sessionActive = settings.hapticsEnabled && settings.audioReactiveHapticsEnabled;
-    const mode = audioReactiveHapticsModeValue(settings.audioReactiveHapticsMode)
-      | (this.audioReactiveHapticsSuppressesClassicRumble(settings)
-        ? AUDIO_REACTIVE_HAPTICS_SUPPRESS_CLASSIC_RUMBLE_MODE_FLAG
-        : 0);
-    return [
-      mode,
-      gain & 0xff,
-      (gain >> 8) & 0xff,
-      audioReactiveHapticsBassFocusValue(settings.audioReactiveHapticsBassFocus),
-      audioReactiveHapticsResponseValue(settings.audioReactiveHapticsResponse),
-      audioReactiveHapticsAttackValue(settings.audioReactiveHapticsAttack),
-      audioReactiveHapticsReleaseValue(settings.audioReactiveHapticsRelease),
-      sessionActive ? 1 : 0
-    ];
-  }
-
   private async applyAudioReactiveHapticsSettings(
     settings: CompanionSettings,
     expectSettingsRevisionChange: boolean
@@ -2474,42 +2000,30 @@ export class BridgeService extends EventEmitter {
     if (!this.audioReactiveHapticsSupported()) {
       return;
     }
+    const controls = this.audioControls(settings);
     await this.sendCommand(
       COMMAND_ID.SET_AUDIO_REACTIVE_HAPTICS,
-      this.audioReactiveHapticsCommandEnabled(settings) ? 1 : 0,
+      controls.firmwareHaptics,
       {
         expectSettingsRevisionChange,
-        extraPayload: this.audioReactiveHapticsCommandPayload(settings)
+        extraPayload: controls.hapticsPayload
       }
     );
   }
 
   private effectiveLightbarBrightness(settings: CompanionSettings): number {
-    return settings.lightbarEnabled
-      ? this.capForControllerPowerSaving(settings.lightbarBrightnessPercent, settings)
-      : 0;
+    return this.audioControls(settings).brightness;
   }
 
-  // Lighting off keeps the light bar dark, battery warning included.
   private effectiveLightbarBatteryMode(settings: CompanionSettings): number {
-    return lightbarBatteryModeValue(settings.lightbarEnabled ? settings.lightbarBatteryMode : 'off');
+    return this.audioControls(settings).batteryMode;
   }
 
   private async applyControllerPowerSavingSensitiveSettings(
     settings: CompanionSettings,
     expectSettingsRevisionChange: boolean
   ): Promise<void> {
-    await this.sendCommand(COMMAND_ID.SET_HAPTICS_GAIN, this.effectiveHapticsGain(settings), {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(COMMAND_ID.SET_CLASSIC_RUMBLE_GAIN, this.effectiveClassicRumbleGain(settings), {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(COMMAND_ID.SET_TRIGGER_EFFECT_INTENSITY, this.effectiveTriggerEffectIntensity(settings), {
-      expectSettingsRevisionChange
-    });
-    await this.applyAudioReactiveHapticsSettings(settings, expectSettingsRevisionChange);
-    await this.applyLightbarSettings(settings, expectSettingsRevisionChange);
+    await this.runFirmwarePlan('power-saving', settings, expectSettingsRevisionChange);
   }
 
   private async syncControllerPowerSavingState(settings: CompanionSettings): Promise<void> {
@@ -2527,328 +2041,95 @@ export class BridgeService extends EventEmitter {
   }
 
   async setHapticsGain(percent: number): Promise<BridgeSnapshot> {
-    const currentSettings = this.settingsStore.get();
-    const value = Math.max(0, Math.min(this.feedbackGainMax(currentSettings), Math.round(percent)));
-    const enableFromPositiveGain = value > 0 && !currentSettings.hapticsEnabled;
-    const nextSettings = {
-      ...currentSettings,
-      hapticsGainPercent: value,
-      hapticsEnabled: enableFromPositiveGain ? true : currentSettings.hapticsEnabled
-    };
-    const effectiveValue = this.effectiveHapticsGain(nextSettings);
-    await this.sendSettingCommand(COMMAND_ID.SET_HAPTICS_GAIN, effectiveValue, customSettingUpdate({
-      hapticsGainPercent: value,
-      ...(enableFromPositiveGain ? { hapticsEnabled: true } : {})
-    }));
-    return this.getSnapshot();
+    return this.runSettingAction('hapticsGain', percent);
   }
 
   async setHapticsEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    const currentSettings = this.settingsStore.get();
-    const settings = {
-      ...currentSettings,
-      hapticsEnabled: enabled
-    };
-    await this.sendSettingCommand(COMMAND_ID.SET_HAPTICS_GAIN, this.effectiveHapticsGain(settings), customSettingUpdate({
-      hapticsEnabled: enabled
-    }));
-    if (this.snapshot.state === 'connected') {
-      await this.applyAudioReactiveHapticsSettings(this.snapshot.settings, true);
-    }
-    await this.updateSystemAudioHapticsEngine();
-    return this.getSnapshot();
+    return this.runSettingAction('hapticsEnabled', enabled);
   }
 
   async setHapticsBufferLength(length: number): Promise<BridgeSnapshot> {
-    const value = Math.max(16, Math.min(128, Math.round(length)));
-    await this.sendSettingCommand(COMMAND_ID.SET_HAPTICS_BUFFER_LENGTH, value, { hapticsBufferLength: value });
-    return this.getSnapshot();
+    return this.runSettingAction('hapticsBuffer', length);
   }
 
   async setClassicRumbleGain(percent: number): Promise<BridgeSnapshot> {
-    const currentSettings = this.settingsStore.get();
-    const value = Math.max(0, Math.min(this.feedbackGainMax(currentSettings), Math.round(percent)));
-    const nextSettings = { ...currentSettings, classicRumbleGainPercent: value };
-    const effectiveValue = this.effectiveClassicRumbleGain(nextSettings);
-    await this.sendSettingCommand(COMMAND_ID.SET_CLASSIC_RUMBLE_GAIN, effectiveValue, customSettingUpdate({
-      classicRumbleGainPercent: value
-    }));
-    return this.getSnapshot();
+    return this.runSettingAction('classicGain', percent);
   }
 
   async setFeedbackBoostEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    const currentSettings = this.settingsStore.get();
-    const update: Partial<CompanionSettings> = { feedbackBoostEnabled: enabled };
-    if (!enabled) {
-      update.hapticsGainPercent = Math.min(currentSettings.hapticsGainPercent, STANDARD_FEEDBACK_GAIN_PERCENT);
-      update.classicRumbleGainPercent = Math.min(
-        currentSettings.classicRumbleGainPercent,
-        STANDARD_FEEDBACK_GAIN_PERCENT
-      );
-    }
-    this.snapshot.settings = this.settingsStore.update(update);
-    if (this.snapshot.state === 'connected') {
-      await this.sendCommand(COMMAND_ID.SET_HAPTICS_GAIN, this.effectiveHapticsGain(this.snapshot.settings), {
-        expectSettingsRevisionChange: true
-      });
-      await this.sendCommand(
-        COMMAND_ID.SET_CLASSIC_RUMBLE_GAIN,
-        this.effectiveClassicRumbleGain(this.snapshot.settings),
-        { expectSettingsRevisionChange: true }
-      );
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('feedbackBoost', enabled);
   }
 
   async setClassicRumbleEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    const settings = { ...this.settingsStore.get(), classicRumbleEnabled: enabled };
-    await this.sendSettingCommand(
-      COMMAND_ID.SET_CLASSIC_RUMBLE_GAIN,
-      this.effectiveClassicRumbleGain(settings),
-      customSettingUpdate({ classicRumbleEnabled: enabled })
-    );
-    return this.getSnapshot();
+    return this.runSettingAction('classicEnabled', enabled);
   }
 
   async setClassicRumbleV1Enabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_CLASSIC_RUMBLE_V1, enabled ? 1 : 0, customSettingUpdate({
-      classicRumbleV1Enabled: enabled
-    }));
-    return this.getSnapshot();
+    return this.runSettingAction('classicV1', enabled);
   }
 
   async setTriggerEffectIntensity(percent: number): Promise<BridgeSnapshot> {
-    const value = Math.max(0, Math.min(100, Math.round(percent)));
-    const nextSettings = { ...this.settingsStore.get(), triggerEffectIntensityPercent: value };
-    const effectiveValue = this.effectiveTriggerEffectIntensity(nextSettings);
-    await this.sendSettingCommand(COMMAND_ID.SET_TRIGGER_EFFECT_INTENSITY, effectiveValue, customSettingUpdate({
-      triggerEffectIntensityPercent: value
-    }));
-    return this.getSnapshot();
+    return this.runSettingAction('triggerIntensity', percent);
   }
 
   async setTriggerTestMode(mode: TriggerTestMode): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.update(customSettingUpdate({ triggerTestMode: mode }));
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('triggerTestMode', mode);
   }
 
   async setAdaptiveTriggersEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    const settings = { ...this.settingsStore.get(), adaptiveTriggersEnabled: enabled };
-    await this.sendSettingCommand(
-      COMMAND_ID.SET_TRIGGER_EFFECT_INTENSITY,
-      this.effectiveTriggerEffectIntensity(settings),
-      customSettingUpdate({ adaptiveTriggersEnabled: enabled })
-    );
-    if (!enabled && this.snapshot.state === 'connected') {
-      await this.sendCommand(COMMAND_ID.RESET_ADAPTIVE_TRIGGERS, 0, { throwOnCommandError: false });
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('adaptiveTriggers', enabled);
   }
 
   async setSpeakerVolume(percent: number): Promise<BridgeSnapshot> {
-    const value = Math.max(0, Math.min(100, Math.round(percent)));
-    const settings = this.settingsStore.get();
-    if (settings.speakerEnabled) {
-      await this.setFirmwareSpeakerVolume(value, true);
-    }
-    this.snapshot.settings = this.settingsStore.update(customSettingUpdate({
-      speakerVolumePercent: value
-    }));
-    if (this.snapshot.status) {
-      this.snapshot.status.speakerVolumePercent = value;
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('speakerVolume', percent);
   }
 
   async setSpeakerGainLevel(level: number): Promise<BridgeSnapshot> {
-    const value = Math.max(1, Math.min(7, Math.round(level)));
-    await this.sendCommand(COMMAND_ID.SET_SPEAKER_GAIN, value, {
-      expectSettingsRevisionChange: true
-    });
-    this.snapshot.settings = this.settingsStore.update({
-      speakerGainLevel: value
-    });
-    if (this.snapshot.status) {
-      this.snapshot.status.speakerGainLevel = value;
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('speakerGain', level);
   }
 
   async setSpeakerGainAutoEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_SPEAKER_GAIN_AUTO, enabled ? 1 : 0, {
-      speakerGainAutoEnabled: enabled
-    });
-    return this.getSnapshot();
+    return this.runSettingAction('speakerGainAuto', enabled);
   }
 
   async setHeadphonesOnlyEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_HEADPHONES_ONLY, enabled ? 1 : 0, {
-      headphonesOnlyEnabled: enabled
-    });
-    return this.getSnapshot();
+    return this.runSettingAction('headphonesOnly', enabled);
   }
 
   async setSpeakerEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    const settings = this.settingsStore.get();
-    await this.setFirmwareSpeakerVolume(enabled ? settings.speakerVolumePercent : 0, true);
-    this.snapshot.settings = this.settingsStore.update(customSettingUpdate({
-      speakerEnabled: enabled
-    }));
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('speakerEnabled', enabled);
   }
 
   async setMicVolume(percent: number): Promise<BridgeSnapshot> {
-    const value = Math.max(0, Math.min(100, Math.round(percent)));
-    await this.sendCommand(COMMAND_ID.SET_MIC_VOLUME, value, {
-      expectSettingsRevisionChange: true
-    });
-    this.snapshot.settings = this.settingsStore.update(customSettingUpdate({
-      micVolumePercent: value
-    }));
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('micVolume', percent);
   }
 
   async setMicMute(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendCommand(COMMAND_ID.SET_MIC_MUTE, enabled ? 1 : 0, {
-      expectSettingsRevisionChange: true
-    });
-    this.snapshot.settings = this.settingsStore.update(customSettingUpdate({
-      micMuted: enabled
-    }));
-    this.emitSnapshot();
-    await this.updateMicKeepaliveEngine(Boolean(this.snapshot.status?.controllerConnected));
-    return this.getSnapshot();
+    return this.runSettingAction('micMute', enabled);
   }
 
   async setAudioReactiveHapticsConfig(config: Partial<AudioReactiveHapticsConfig>): Promise<BridgeSnapshot> {
-    const currentSettings = this.settingsStore.get();
-    const normalized = normalizeAudioReactiveHapticsConfig(config, currentSettings);
-    const nextSettings: CompanionSettings = {
-      ...currentSettings,
-      audioReactiveHapticsEnabled: normalized.enabled,
-      audioReactiveHapticsSource: normalized.source,
-      audioReactiveHapticsMode: normalized.mode,
-      audioReactiveHapticsGainPercent: normalized.gainPercent,
-      audioReactiveHapticsBassFocus: normalized.bassFocus,
-      audioReactiveHapticsResponse: normalized.response,
-      audioReactiveHapticsAttack: normalized.attack,
-      audioReactiveHapticsRelease: normalized.release
-    };
-    if (!this.audioReactiveHapticsSupported()) {
-      throw new Error('Audio reactive haptics require updated bridge firmware.');
-    }
-    const ack = await this.sendCommand(
-      COMMAND_ID.SET_AUDIO_REACTIVE_HAPTICS,
-      this.audioReactiveHapticsCommandEnabled(nextSettings) ? 1 : 0,
-      {
-        expectSettingsRevisionChange: true,
-        extraPayload: this.audioReactiveHapticsCommandPayload(nextSettings)
-      }
-    );
-    if (ack.resultCode === ACK_RESULT.OK) {
-      this.snapshot.settings = this.settingsStore.update(customSettingUpdate({
-        audioReactiveHapticsEnabled: normalized.enabled,
-        audioReactiveHapticsSource: normalized.source,
-        audioReactiveHapticsMode: normalized.mode,
-        audioReactiveHapticsGainPercent: normalized.gainPercent,
-        audioReactiveHapticsBassFocus: normalized.bassFocus,
-        audioReactiveHapticsResponse: normalized.response,
-        audioReactiveHapticsAttack: normalized.attack,
-        audioReactiveHapticsRelease: normalized.release
-      }));
-      await this.updateSystemAudioHapticsEngine();
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    const gainPercent = config.gainPercent;
+    return this.runSettingAction('audioReactive', {
+      ...config,
+      ...(typeof gainPercent === 'number' && !Number.isFinite(gainPercent) ? { gainPercent: 'non-finite' } : {})
+    });
   }
 
   async setDuplexMicEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    const nextEnabled = enabled;
-    // The controller lights its mute LED while the mic is enabled and muted.
-    // Unmute before enabling and disable before muting so a toggle never
-    // passes through that state and flashes the LED.
-    const options = { expectSettingsRevisionChange: true };
-    const sendMute = () => this.sendCommand(COMMAND_ID.SET_MIC_MUTE, nextEnabled ? 0 : 1, options);
-    if (nextEnabled) {
-      await sendMute();
-    }
-    await this.sendCommand(COMMAND_ID.SET_DUPLEX_ENABLED, nextEnabled ? 1 : 0, options);
-    if (!nextEnabled) {
-      await sendMute();
-    }
-    this.snapshot.settings = this.settingsStore.update(customSettingUpdate({
-      duplexMicEnabled: nextEnabled,
-      micMuted: !nextEnabled
-    }));
-    if (nextEnabled) {
-      await this.updateMicKeepaliveEngine(Boolean(this.snapshot.status?.controllerConnected));
-    } else {
-      await this.micKeepaliveEngine.stop();
-    }
-    await this.readAudioStatus();
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('duplexMic', enabled);
   }
 
   async setLightbarColor(color: string, brightnessPercent: number): Promise<BridgeSnapshot> {
-    const parsed = parseHexColor(color);
-    const brightness = Math.max(0, Math.min(100, Math.round(brightnessPercent)));
-    const nextSettings = {
-      ...this.settingsStore.get(),
-      lightbarColor: parsed.hex,
-      lightbarBrightnessPercent: brightness
-    };
-    const effectiveBrightness = this.effectiveLightbarBrightness(nextSettings);
-    const ack = await this.sendCommand(COMMAND_ID.SET_LIGHTBAR_COLOR, effectiveBrightness, {
-      expectSettingsRevisionChange: true,
-      extraPayload: [parsed.red, parsed.green, parsed.blue]
-    });
-    if (ack.resultCode === ACK_RESULT.OK) {
-      this.snapshot.settings = this.settingsStore.update(customSettingUpdate({
-        lightbarColor: parsed.hex,
-        lightbarBrightnessPercent: brightness
-      }));
-      if (this.snapshot.status) {
-        this.snapshot.status.lightbarColor = {
-          red: parsed.red,
-          green: parsed.green,
-          blue: parsed.blue,
-          brightnessPercent: effectiveBrightness
-        };
-      }
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('lightbarColor', color, brightnessPercent);
   }
 
   async setLightbarOverrideEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    const ack = await this.sendCommand(COMMAND_ID.SET_LIGHTBAR_OVERRIDE, enabled ? 1 : 0, {
-      expectSettingsRevisionChange: true
-    });
-    if (ack.resultCode === ACK_RESULT.OK) {
-      this.snapshot.settings = this.settingsStore.update(customSettingUpdate({ lightbarOverrideEnabled: enabled }));
-      if (this.snapshot.status) {
-        this.snapshot.status.lightbarOverrideEnabled = enabled;
-      }
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('lightbarOverride', enabled);
   }
 
   async setLightbarEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.update(customSettingUpdate({ lightbarEnabled: enabled }));
-    if (this.snapshot.state === 'connected') {
-      await this.applyLightbarSettings(this.snapshot.settings, true, false);
-      await this.applyLightbarBatteryMode(this.snapshot.settings, true);
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('lightbarEnabled', enabled);
   }
 
   async setMuteButtonAction(
@@ -2858,102 +2139,38 @@ export class BridgeService extends EventEmitter {
     behavior: MuteKeyboardBehavior,
     chordStarterEnabled = false
   ): Promise<BridgeSnapshot> {
-    const keyUsage = Math.max(1, Math.min(0x73, Math.round(usage)));
-    const keyModifiers = Math.max(0, Math.min(MUTE_KEYBOARD_MODIFIER_MASK, Math.round(modifiers)));
-    const keyChordStarterEnabled = mode === 'keyboard' && chordStarterEnabled;
-    const keyOptions = encodeMuteKeyboardOptions(keyModifiers, behavior, keyChordStarterEnabled);
-    const ack = await this.sendCommand(COMMAND_ID.SET_MUTE_BUTTON_ACTION, muteButtonModeValue(mode), {
-      expectSettingsRevisionChange: true,
-      extraPayload: [keyUsage, keyOptions]
-    });
-    if (ack.resultCode === ACK_RESULT.OK) {
-      this.snapshot.settings = this.settingsStore.update(customSettingUpdate({
-        muteButtonMode: mode,
-        muteKeyboardUsage: keyUsage,
-        muteKeyboardModifiers: keyModifiers,
-        muteKeyboardBehavior: behavior,
-        muteKeyboardChordStarterEnabled: keyChordStarterEnabled
-      }));
-      if (this.snapshot.status) {
-        this.snapshot.status.muteButtonMode = mode;
-        this.snapshot.status.muteKeyboardUsage = keyUsage;
-        this.snapshot.status.muteKeyboardModifiers = keyModifiers;
-        this.snapshot.status.muteKeyboardBehavior = behavior;
-        this.snapshot.status.muteKeyboardChordStarterEnabled = keyChordStarterEnabled;
-      }
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('muteButton', mode, usage, modifiers, behavior, chordStarterEnabled);
   }
 
   async setLedEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_LED_ENABLED, enabled ? 1 : 0, { ledEnabled: enabled });
-    return this.getSnapshot();
+    return this.runSettingAction('led', enabled);
   }
 
   async setPlayerLedEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_PLAYER_LED_ENABLED, enabled ? 1 : 0, {
-      playerLedEnabled: enabled
-    });
-    return this.getSnapshot();
+    return this.runSettingAction('playerLed', enabled);
   }
 
   async setRadialDeadzones(leftPercent: number, rightPercent: number): Promise<BridgeSnapshot> {
-    const [leftStickRadialDeadzonePercent, rightStickRadialDeadzonePercent] = buildRadialDeadzonePayload(
-      leftPercent,
-      rightPercent
-    );
-    await this.sendSettingCommand(
-      COMMAND_ID.SET_RADIAL_DEADZONES,
-      0,
-      customSettingUpdate({
-        leftStickRadialDeadzonePercent,
-        rightStickRadialDeadzonePercent
-      }),
-      [leftStickRadialDeadzonePercent, rightStickRadialDeadzonePercent]
-    );
-    return this.getSnapshot();
+    return this.runSettingAction('radialDeadzones', leftPercent, rightPercent);
   }
 
   async setAudioInterleave(
     maxConsecutiveAudioSends: number,
     stateMaxAgeUs: number
   ): Promise<BridgeSnapshot> {
-    const clamped = clampAudioInterleaveValues(maxConsecutiveAudioSends, stateMaxAgeUs);
-    await this.sendSettingCommand(
-      COMMAND_ID.SET_AUDIO_INTERLEAVE,
-      clamped.maxConsecutiveAudioSends,
-      {
-        audioInterleaveMaxConsecutiveAudioSends: clamped.maxConsecutiveAudioSends,
-        audioInterleaveStateMaxAgeUs: clamped.stateMaxAgeUs
-      },
-      [clamped.stateMaxAgeUs & 0xff, (clamped.stateMaxAgeUs >> 8) & 0xff]
-    );
-    return this.getSnapshot();
+    return this.runSettingAction('audioInterleave', maxConsecutiveAudioSends, stateMaxAgeUs);
   }
 
   async setLightbarRestoreEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_LIGHTBAR_RESTORE_ENABLED, enabled ? 1 : 0, {
-      lightbarRestoreEnabled: enabled
-    });
-    return this.getSnapshot();
+    return this.runSettingAction('lightbarRestore', enabled);
   }
 
   async setLightbarBatteryMode(mode: LightbarBatteryMode): Promise<BridgeSnapshot> {
-    const nextSettings = { ...this.settingsStore.get(), lightbarBatteryMode: mode };
-    await this.sendSettingCommand(
-      COMMAND_ID.SET_LIGHTBAR_BATTERY_MODE,
-      this.effectiveLightbarBatteryMode(nextSettings),
-      { lightbarBatteryMode: mode }
-    );
-    return this.getSnapshot();
+    return this.runSettingAction('lightbarBatteryMode', mode);
   }
 
   async setIdleDisconnectEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_IDLE_DISCONNECT_ENABLED, enabled ? 1 : 0, {
-      idleDisconnectEnabled: enabled
-    });
-    return this.getSnapshot();
+    return this.runSettingAction('idleDisconnect', enabled);
   }
 
   private async dispatchInputShortcutAction(event: InputShortcutEvent): Promise<void> {
@@ -3065,145 +2282,52 @@ export class BridgeService extends EventEmitter {
     stepPercent: number
   ): Promise<void> {
     const settings = this.settingsStore.get();
-    const step = normalizeChordControllerSettingStepPercent(stepPercent);
-    switch (action) {
-      case 'toggle-audio-haptics':
-        await this.setAudioReactiveHapticsConfig({ enabled: !settings.audioReactiveHapticsEnabled });
-        return;
-      case 'toggle-lightbar-override':
-        await this.setLightbarOverrideEnabled(!settings.lightbarOverrideEnabled);
-        return;
-      case 'toggle-mic-mute':
-        if (!settings.duplexMicEnabled) {
-          return;
-        }
-        await this.setMicMute(!settings.micMuted);
+    const effect = invokeBridgeCore<
+      | { kind: 'audio-haptics' | 'lightbar-override' | 'mic-mute'; enabled: boolean }
+      | { kind: 'speaker' | 'mic' | 'haptics' | 'rumble' | 'triggers' | 'lighting'; value: number }
+      | { kind: 'sleep' | 'battery' }
+      | { kind: 'persona'; mode: HostPersonaMode }
+      | null
+    >('audio.controllerShortcut', { action, step: normalizeChordControllerSettingStepPercent(stepPercent), settings });
+    if (!effect) return;
+    switch (effect.kind) {
+      case 'audio-haptics':
+        await this.setAudioReactiveHapticsConfig({ enabled: effect.enabled });
+        break;
+      case 'lightbar-override':
+        await this.setLightbarOverrideEnabled(effect.enabled);
+        break;
+      case 'mic-mute':
+        await this.setMicMute(effect.enabled);
         this.emitMicMuteToast(this.settingsStore.get().micMuted);
-        return;
-      case 'sleep-controller':
+        break;
+      case 'sleep':
         await this.sleepController();
-        return;
-      case 'show-battery':
+        break;
+      case 'battery':
         this.emitBatteryLevelToast();
-        return;
-      case 'persona-dualsense':
-        await this.setHostPersonaMode('dualsense');
-        return;
-      case 'persona-dualsense-edge':
-        await this.setHostPersonaMode('dualsense-edge');
-        return;
-      case 'persona-ds4':
-        await this.setHostPersonaMode('ds4');
-        return;
-      case 'persona-xbox':
-        await this.setHostPersonaMode('xbox');
-        return;
-      case 'speaker-down':
-        await this.stepSpeakerVolume(-step);
-        return;
-      case 'speaker-up':
-        await this.stepSpeakerVolume(step);
-        return;
-      case 'mic-down':
-        await this.stepMicVolume(-step);
-        return;
-      case 'mic-up':
-        await this.stepMicVolume(step);
-        return;
-      case 'haptics-down':
-        await this.stepHapticsGain(-step);
-        return;
-      case 'haptics-up':
-        await this.stepHapticsGain(step);
-        return;
-      case 'rumble-down':
-        await this.stepClassicRumbleGain(-step);
-        return;
-      case 'rumble-up':
-        await this.stepClassicRumbleGain(step);
-        return;
-      case 'triggers-down':
-        await this.stepTriggerEffectIntensity(-step);
-        return;
-      case 'triggers-up':
-        await this.stepTriggerEffectIntensity(step);
-        return;
-      case 'lighting-down':
-        await this.stepLightbarBrightness(-step);
-        return;
-      case 'lighting-up':
-        await this.stepLightbarBrightness(step);
-        return;
-    }
-  }
-
-  private clampChordPercent(value: number, max: number): number {
-    return Math.max(0, Math.min(max, Math.round(value)));
-  }
-
-  private async stepSpeakerVolume(deltaPercent: number): Promise<void> {
-    const settings = this.settingsStore.get();
-    if (!settings.speakerEnabled) {
-      return;
-    }
-    const nextValue = this.clampChordPercent(settings.speakerVolumePercent + deltaPercent, 100);
-    if (nextValue !== settings.speakerVolumePercent) {
-      await this.setSpeakerVolume(nextValue);
-    }
-  }
-
-  private async stepMicVolume(deltaPercent: number): Promise<void> {
-    const settings = this.settingsStore.get();
-    if (!settings.duplexMicEnabled) {
-      return;
-    }
-    const nextValue = this.clampChordPercent(settings.micVolumePercent + deltaPercent, 100);
-    if (nextValue !== settings.micVolumePercent) {
-      await this.setMicVolume(nextValue);
-    }
-  }
-
-  private async stepHapticsGain(deltaPercent: number): Promise<void> {
-    const settings = this.settingsStore.get();
-    if (!settings.hapticsEnabled) {
-      return;
-    }
-    const nextValue = this.clampChordPercent(settings.hapticsGainPercent + deltaPercent, this.feedbackGainMax(settings));
-    if (nextValue !== settings.hapticsGainPercent) {
-      await this.setHapticsGain(nextValue);
-    }
-  }
-
-  private async stepClassicRumbleGain(deltaPercent: number): Promise<void> {
-    const settings = this.settingsStore.get();
-    if (!settings.classicRumbleEnabled) {
-      return;
-    }
-    const nextValue = this.clampChordPercent(settings.classicRumbleGainPercent + deltaPercent, this.feedbackGainMax(settings));
-    if (nextValue !== settings.classicRumbleGainPercent) {
-      await this.setClassicRumbleGain(nextValue);
-    }
-  }
-
-  private async stepTriggerEffectIntensity(deltaPercent: number): Promise<void> {
-    const settings = this.settingsStore.get();
-    if (!settings.adaptiveTriggersEnabled) {
-      return;
-    }
-    const nextValue = this.clampChordPercent(settings.triggerEffectIntensityPercent + deltaPercent, 100);
-    if (nextValue !== settings.triggerEffectIntensityPercent) {
-      await this.setTriggerEffectIntensity(nextValue);
-    }
-  }
-
-  private async stepLightbarBrightness(deltaPercent: number): Promise<void> {
-    const settings = this.settingsStore.get();
-    if (!settings.lightbarEnabled) {
-      return;
-    }
-    const nextValue = this.clampChordPercent(settings.lightbarBrightnessPercent + deltaPercent, 100);
-    if (nextValue !== settings.lightbarBrightnessPercent) {
-      await this.setLightbarColor(settings.lightbarColor, nextValue);
+        break;
+      case 'persona':
+        await this.setHostPersonaMode(effect.mode);
+        break;
+      case 'speaker':
+        await this.setSpeakerVolume(effect.value);
+        break;
+      case 'mic':
+        await this.setMicVolume(effect.value);
+        break;
+      case 'haptics':
+        await this.setHapticsGain(effect.value);
+        break;
+      case 'rumble':
+        await this.setClassicRumbleGain(effect.value);
+        break;
+      case 'triggers':
+        await this.setTriggerEffectIntensity(effect.value);
+        break;
+      case 'lighting':
+        await this.setLightbarColor(settings.lightbarColor, effect.value);
+        break;
     }
   }
 
@@ -3257,71 +2381,31 @@ export class BridgeService extends EventEmitter {
   }
 
   async setIdleDisconnectTimeoutMinutes(minutes: number): Promise<BridgeSnapshot> {
-    const value = normalizeIdleDisconnectTimeoutMinutes(minutes);
-    await this.sendSettingCommand(COMMAND_ID.SET_IDLE_DISCONNECT_TIMEOUT, value, {
-      idleDisconnectTimeoutMinutes: value
-    });
-    return this.getSnapshot();
+    return this.runSettingAction('idleTimeout', minutes);
   }
 
   async setUsbSuspendDisconnectEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_USB_SUSPEND_DISCONNECT_ENABLED, enabled ? 1 : 0, {
-      usbSuspendDisconnectEnabled: enabled
-    });
-    if (this.snapshot.status) {
-      this.snapshot.status.usbSuspendDisconnectEnabled = enabled;
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('usbSuspendDisconnect', enabled);
   }
 
   async setDockPowerOffEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_DOCK_POWER_OFF_ENABLED, enabled ? 1 : 0, {
-      dockPowerOffEnabled: enabled
-    });
-    return this.getSnapshot();
+    return this.runSettingAction('dockPowerOff', enabled);
   }
 
   async setWakeOnConnectEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_WAKE_ON_CONNECT, enabled ? 1 : 0, {
-      wakeOnConnectEnabled: enabled
-    });
-    if (this.snapshot.status) {
-      this.snapshot.status.wakeOnConnectEnabled = enabled;
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('wakeOnConnect', enabled);
   }
 
   async setSleepKeybindEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_SLEEP_KEYBIND_ENABLED, enabled ? 1 : 0, {
-      sleepKeybindEnabled: enabled
-    });
-    if (this.snapshot.status) {
-      this.snapshot.status.sleepKeybindEnabled = enabled;
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('sleepKeybind', enabled);
   }
 
   async setSpeakerVolumeShortcutEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    await this.sendSettingCommand(COMMAND_ID.SET_SPEAKER_VOLUME_SHORTCUT_ENABLED, enabled ? 1 : 0, {
-      speakerVolumeShortcutEnabled: enabled
-    });
-    return this.getSnapshot();
+    return this.runSettingAction('speakerVolumeShortcut', enabled);
   }
 
   async setControllerPowerSavingEnabled(enabled: boolean): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.update({ controllerPowerSavingEnabled: enabled });
-    if (this.snapshot.state === 'connected') {
-      const wasActive = this.controllerPowerSavingActive;
-      this.controllerPowerSavingActive = this.isControllerPowerSavingActive(this.snapshot.settings);
-      if (wasActive !== this.controllerPowerSavingActive) {
-        await this.applyControllerPowerSavingSensitiveSettings(this.snapshot.settings, true);
-      }
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('powerSaving', enabled);
   }
 
   setUiScalePercent(value: UiScalePercent): BridgeSnapshot {
@@ -3398,13 +2482,7 @@ export class BridgeService extends EventEmitter {
   }
 
   async setPollingRateMode(mode: PollingRateMode): Promise<BridgeSnapshot> {
-    const normalizedMode = normalizePollingRateMode(mode);
-    await this.sendSettingCommand(
-      COMMAND_ID.SET_POLLING_RATE_MODE,
-      pollingRateModeValue(normalizedMode),
-      { pollingRateMode: normalizedMode }
-    );
-    return this.getSnapshot();
+    return this.runSettingAction('pollingRate', mode);
   }
 
   async sleepController(): Promise<BridgeSnapshot> {
@@ -3435,12 +2513,19 @@ export class BridgeService extends EventEmitter {
   // sequence entered on the controller; see the coordinator for the flow.
   async mountPicoBootloader(): Promise<void> {
     this.bootloaderConfirmationCancelled = false;
-    const readFeatureReport = async (reportId: number, length: number): Promise<number[]> => {
-      await this.ensureCompanionDevice({ allowProtocolMismatch: true });
-      if (!this.device) {
+    let authorizationTransport: WinUsbCompanionTransport | null = null;
+    const boundTransport = async (): Promise<WinUsbCompanionTransport> => {
+      if (!authorizationTransport) {
+        await this.ensureCompanionDevice({ allowProtocolMismatch: true });
+        authorizationTransport = this.device;
+      }
+      if (!authorizationTransport || this.device !== authorizationTransport) {
         throw new Error('No companion bridge is connected.');
       }
-      return this.device.getFeatureReport(reportId, length);
+      return authorizationTransport;
+    };
+    const readFeatureReport = async (reportId: number, length: number): Promise<number[]> => {
+      return (await boundTransport()).getFeatureReport(reportId, length);
     };
     const coordinator = new PicoBootloaderAuthorizationCoordinator({
       store: this.bootloaderAuthorizationStore,
@@ -3451,8 +2536,9 @@ export class BridgeService extends EventEmitter {
         REPORT_ID.ACK
       ),
       readFeatureReport: (reportId, length) => readFeatureReport(reportId, length),
-      sendCommand: (commandId, value, options = {}) => this.sendCommand(commandId, value, {
+      sendCommand: async (commandId, value, options = {}) => this.sendCommand(commandId, value, {
         ...options,
+        expectedTransport: await boundTransport(),
         allowProtocolMismatch: true
       }),
       showConfirmation: (presentation) => {
@@ -3518,20 +2604,28 @@ export class BridgeService extends EventEmitter {
     };
   }
 
-  private readWakeOnLanStatus(): Promise<number[]> {
-    return this.enqueueCommand(async () => {
-      if (!this.device) {
-        throw new Error('No companion bridge is connected.');
+  private readWakeOnLanStatus(bridgeId?: string): Promise<number[]> {
+    return this.enqueueBridgeEffect('command', async () => {
+      if (!this.device || (bridgeId !== undefined && this.wakeOnLanSession()?.bridgeId !== bridgeId)) {
+        throw new WakeOperationError(WAKE_ON_LAN_CONNECTION_LOST_MESSAGE);
       }
       return this.device.getFeatureReport(REPORT_ID.WAKE_ON_LAN, REPORT_LENGTH);
     });
   }
 
-  private async sendWakeOnLanCommand(operation: number, payload: Uint8Array): Promise<void> {
+  private async sendWakeOnLanCommand(operation: number, payload: Uint8Array, bridgeId?: string): Promise<void> {
+    const transport = this.device;
+    if (!transport || (bridgeId !== undefined && this.wakeOnLanSession()?.bridgeId !== bridgeId)) {
+      throw new WakeOperationError(WAKE_ON_LAN_CONNECTION_LOST_MESSAGE);
+    }
     const ack = await this.sendCommand(COMMAND_ID.WAKE_ON_LAN, operation, {
       extraPayload: payload,
+      expectedTransport: transport,
       deferredAckTimeoutMs: WAKE_ON_LAN_ACK_TIMEOUT_MS,
       throwOnCommandError: false
+    }).catch((error: unknown) => {
+      if (this.device !== transport) throw new WakeOperationError(WAKE_ON_LAN_CONNECTION_LOST_MESSAGE);
+      throw error;
     });
     if (ack.resultCode !== ACK_RESULT.OK) {
       throw wakeOnLanAckError(ack.resultCode);
@@ -3679,33 +2773,7 @@ export class BridgeService extends EventEmitter {
   }
 
   async setHostPersonaMode(mode: HostPersonaMode): Promise<BridgeSnapshot> {
-    const normalizedMode = normalizeHostPersonaMode(mode);
-    const previousMode = this.snapshot.status?.hostPersonaMode ?? this.snapshot.settings.hostPersonaMode;
-    const shouldRestoreDefaultRender = previousMode !== normalizedMode
-      ? await this.defaultRenderIsBridgeEndpoint()
-      : false;
-    const ack = await this.sendCommand(COMMAND_ID.SET_HOST_PERSONA, hostPersonaModeValue(normalizedMode), {
-      expectSettingsRevisionChange: true
-    });
-    if (ack.resultCode === ACK_RESULT.OK) {
-      this.snapshot.settings = this.settingsStore.update({ hostPersonaMode: normalizedMode });
-      if (previousMode !== normalizedMode) {
-        if (shouldRestoreDefaultRender) {
-          this.queueHostPersonaDefaultRenderRestore(normalizedMode);
-        } else {
-          this.hostPersonaDefaultRenderRestore = null;
-        }
-        this.beginHostPersonaTransition(normalizedMode, previousMode);
-        this.resetSystemAudioHapticsRecovery();
-        void this.systemAudioHapticsEngine.stop().catch((error) => {
-          const message = error instanceof Error ? error.message : String(error);
-          this.appendAudioDebugLines([`[SystemHaptics] persona switch stop failed: ${message}`]);
-        });
-        this.applyHostPersonaTransitionSnapshot(this.snapshot.diagnostics.rawDevices);
-      }
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('hostPersona', mode);
   }
 
   async previewAdaptiveTriggerEffect(effect: AdaptiveTriggerPreviewEffect): Promise<BridgeSnapshot> {
@@ -3734,13 +2802,7 @@ export class BridgeService extends EventEmitter {
   }
 
   async restoreDefaults(): Promise<BridgeSnapshot> {
-    const ack = await this.sendCommand(COMMAND_ID.RESTORE_DEFAULTS, 0, { expectSettingsRevisionChange: true });
-    if (ack.resultCode === ACK_RESULT.OK) {
-      this.snapshot.settings = this.settingsStore.restoreDefaults();
-      await this.updateSystemAudioHapticsEngine();
-      this.emitSnapshot();
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('restoreDefaults');
   }
 
   async applyPreset(presetId: BridgePresetId): Promise<BridgeSnapshot> {
@@ -3860,65 +2922,31 @@ export class BridgeService extends EventEmitter {
   }
 
   private handleForegroundChange(event: ForegroundProcessEvent): void {
-    const settings = this.settingsStore.get();
-    const exe = event.executableName?.trim() || '';
-    if (!exe) {
-      if (this.currentActiveGame !== null) {
-        this.currentActiveGame = null;
-        if (settings.gameProfileAutoSwitchEnabled && this.autoSwitchedBaseProfileId) {
-          const revertProfileId = this.autoSwitchedBaseProfileId;
-          const revertRemapId = this.autoSwitchedBaseRemapProfileId;
-          this.autoSwitchedBaseProfileId = null;
-          this.autoSwitchedBaseRemapProfileId = null;
-          void this.selectControllerProfile(revertProfileId, { recordBinding: false });
-          if (revertRemapId) {
-            void this.selectButtonRemappingProfile(revertRemapId);
-          }
-        }
-        this.emitSnapshot();
-      }
-      return;
+    const result = invokeBridgeCore<{
+      active: ActiveGameInfo | null;
+      base: string | null;
+      baseRemap: string | null;
+      controller: string | null;
+      remap: string | null;
+      emit: boolean;
+    }>('profiles.foreground', {
+      settings: this.settingsStore.get(),
+      executable: event.executableName,
+      active: this.currentActiveGame,
+      base: this.autoSwitchedBaseProfileId,
+      baseRemap: this.autoSwitchedBaseRemapProfileId
+    });
+    this.currentActiveGame = result.active;
+    this.autoSwitchedBaseProfileId = result.base;
+    this.autoSwitchedBaseRemapProfileId = result.baseRemap;
+    if (result.controller !== null) {
+      void this.selectControllerProfile(result.controller, { recordBinding: false });
     }
-
-    const matched = settings.gameProfiles.find(
-      (profile) => profile.executableName.toLowerCase() === exe.toLowerCase()
-    );
-
-    if (matched) {
-      const isNewGame = this.currentActiveGame?.id !== matched.id;
-      this.currentActiveGame = {
-        id: matched.id,
-        name: matched.name,
-        executableName: matched.executableName,
-        matchedProfileId: matched.controllerProfileId
-      };
-
-      if (settings.gameProfileAutoSwitchEnabled && isNewGame) {
-        if (!this.autoSwitchedBaseProfileId) {
-          this.autoSwitchedBaseProfileId = settings.selectedControllerProfileId;
-          this.autoSwitchedBaseRemapProfileId = settings.selectedButtonRemappingProfileId;
-        }
-        void this.selectControllerProfile(matched.controllerProfileId, { recordBinding: false });
-        if (matched.buttonRemappingProfileId) {
-          void this.selectButtonRemappingProfile(matched.buttonRemappingProfileId);
-        }
-      }
+    if (result.remap) {
+      void this.selectButtonRemappingProfile(result.remap);
+    }
+    if (result.emit) {
       this.emitSnapshot();
-    } else {
-      if (this.currentActiveGame !== null) {
-        this.currentActiveGame = null;
-        if (settings.gameProfileAutoSwitchEnabled && this.autoSwitchedBaseProfileId) {
-          const revertProfileId = this.autoSwitchedBaseProfileId;
-          const revertRemapId = this.autoSwitchedBaseRemapProfileId;
-          this.autoSwitchedBaseProfileId = null;
-          this.autoSwitchedBaseRemapProfileId = null;
-          void this.selectControllerProfile(revertProfileId, { recordBinding: false });
-          if (revertRemapId) {
-            void this.selectButtonRemappingProfile(revertRemapId);
-          }
-        }
-        this.emitSnapshot();
-      }
     }
   }
 
@@ -3997,49 +3025,19 @@ export class BridgeService extends EventEmitter {
   }
 
   async setEdgeProfileSwitchingBlocked(enabled: boolean): Promise<BridgeSnapshot> {
-    const connected = this.snapshot.state === 'connected';
-    if (connected && !enabled) {
-      await this.applyChordBindings({
-        ...this.snapshot.settings,
-        edgeProfileSwitchingBlocked: false
-      });
-    }
-    await this.sendSettingCommand(
-      COMMAND_ID.SET_EDGE_PROFILE_SWITCHING_BLOCKED,
-      enabled ? 1 : 0,
-      { edgeProfileSwitchingBlocked: enabled }
-    );
-    if (connected) {
-      await this.applyChordBindings(this.snapshot.settings);
-    }
-    return this.getSnapshot();
+    return this.runSettingAction('edgeProfile', enabled);
   }
 
   async setChordConfiguration(functions: ChordFunction[], assignments: ChordAssignment[]): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.setChordConfiguration(functions, assignments);
-    if (this.snapshot.state === 'connected') {
-      await this.applyChordBindings(this.snapshot.settings);
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('chordConfiguration', functions, assignments);
   }
 
   async setChordFunctions(functions: ChordFunction[]): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.setChordFunctions(functions);
-    if (this.snapshot.state === 'connected') {
-      await this.applyChordBindings(this.snapshot.settings);
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('chordFunctions', functions);
   }
 
   async setChordAssignments(assignments: ChordAssignment[]): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.setChordAssignments(assignments);
-    if (this.snapshot.state === 'connected') {
-      await this.applyChordBindings(this.snapshot.settings);
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('chordAssignments', assignments);
   }
 
   private async applyButtonRemapping(
@@ -4088,12 +3086,7 @@ export class BridgeService extends EventEmitter {
   }
 
   async setTouchpadZoneConfig(touchpadSettings: TouchpadSettings): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.setTouchpadSettings(touchpadSettings);
-    if (this.snapshot.state === 'connected') {
-      await this.applyTouchpadZoneSettings(this.snapshot.settings, true);
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('touchpad', touchpadSettings);
   }
 
   private async applyTurboSettings(
@@ -4117,12 +3110,7 @@ export class BridgeService extends EventEmitter {
   }
 
   async setTurboConfig(turboSettings: TurboSettings): Promise<BridgeSnapshot> {
-    this.snapshot.settings = this.settingsStore.setTurboSettings(turboSettings);
-    if (this.snapshot.state === 'connected') {
-      await this.applyTurboSettings(this.snapshot.settings, true);
-    }
-    this.emitSnapshot();
-    return this.getSnapshot();
+    return this.runSettingAction('turbo', turboSettings);
   }
 
   async setGyroSettings(gyroSettings: GyroSettings): Promise<BridgeSnapshot> {
@@ -4162,10 +3150,6 @@ export class BridgeService extends EventEmitter {
   }
 
 
-
-
-
-
   private async applyChordBindings(settings: CompanionSettings): Promise<void> {
     const activeAssignments = settings.chordAssignments.filter((assignment) => (
       isChordBindingAllowed(
@@ -4178,6 +3162,134 @@ export class BridgeService extends EventEmitter {
       throwOnCommandError: false,
       extraPayload: buildChordBindingsPayload(activeAssignments, settings.chordFunctions)
     });
+  }
+
+  private async runSettingAction(action: string, ...values: unknown[]): Promise<BridgeSnapshot> {
+    const input = values.map((value) => value === Infinity ? '+Infinity' : value === -Infinity ? '-Infinity' : value);
+    type SettingEffect =
+      | { kind: 'command'; id: keyof typeof COMMAND_ID; value: number; payload?: number[] }
+      | { kind: 'setting'; id: keyof typeof COMMAND_ID; value: number; patch: Partial<CompanionSettings>; payload?: number[] }
+      | { kind: 'save'; patch: Partial<CompanionSettings> }
+      | { kind: 'status'; patch: Partial<BridgeStatusPayload>; emit: boolean }
+      | { kind: 'firmwareSpeakerVolume'; value: number }
+      | { kind: 'hostPersonaTransition'; mode: HostPersonaMode; previousMode: HostPersonaMode }
+      | { kind: 'emit' | 'audioHapticsIfConnected' | 'audioEngine' | 'resetTriggersIfConnected'
+          | 'feedbackIfConnected' | 'micKeepalive' | 'stopMicKeepalive' | 'readAudioStatus'
+          | 'lightbarIfConnected' | 'updatePowerSaving' | 'chordsUnblocked' | 'chords'
+          | 'chordsIfConnected' | 'touchpadIfConnected' | 'turboIfConnected' | 'restoreDefaults' | 'readDefaultRender' };
+    const request = {
+      action, input,
+      settings: this.settingsStore.get(),
+      headset: Boolean(this.audioStatus?.headsetPlugged),
+      passthrough: this.systemAudioHapticsPassthroughActive,
+      audioSupported: this.audioReactiveHapticsSupported(),
+      hostPersonaMode: this.snapshot.status?.hostPersonaMode ?? this.snapshot.settings.hostPersonaMode,
+      connected: this.snapshot.state === 'connected'
+    };
+    let shouldRestoreDefaultRender = false;
+    const callback = workflowCallback(async (_operation, payload) => {
+      const step = payload as SettingEffect;
+      switch (step.kind) {
+        case 'command':
+          await this.sendCommand(COMMAND_ID[step.id], step.value, {
+            expectSettingsRevisionChange: true, extraPayload: step.payload
+          });
+          break;
+        case 'setting':
+          await this.sendSettingCommand(COMMAND_ID[step.id], step.value, step.patch, step.payload);
+          break;
+        case 'readDefaultRender':
+          shouldRestoreDefaultRender = await this.defaultRenderIsBridgeEndpoint();
+          break;
+        case 'hostPersonaTransition':
+          if (shouldRestoreDefaultRender) {
+            this.queueHostPersonaDefaultRenderRestore(step.mode);
+          } else {
+            this.hostPersonaDefaultRenderRestore = null;
+          }
+          this.beginHostPersonaTransition(step.mode, step.previousMode);
+          this.resetSystemAudioHapticsRecovery();
+          void this.systemAudioHapticsEngine.stop().catch((error) => {
+            const message = error instanceof Error ? error.message : String(error);
+            this.appendAudioDebugLines([`[SystemHaptics] persona switch stop failed: ${message}`]);
+          });
+          this.applyHostPersonaTransitionSnapshot(this.snapshot.diagnostics.rawDevices);
+          break;
+        case 'save':
+          this.snapshot.settings = this.settingsStore.update(step.patch);
+          break;
+        case 'status':
+          if (this.snapshot.status) {
+            Object.assign(this.snapshot.status, step.patch);
+            if (step.emit) this.emitSnapshot();
+          }
+          break;
+        case 'emit':
+          this.emitSnapshot();
+          break;
+        case 'audioHapticsIfConnected':
+          if (this.snapshot.state === 'connected') await this.applyAudioReactiveHapticsSettings(this.snapshot.settings, true);
+          break;
+        case 'audioEngine':
+          await this.updateSystemAudioHapticsEngine();
+          break;
+        case 'resetTriggersIfConnected':
+          if (this.snapshot.state === 'connected') {
+            await this.sendCommand(COMMAND_ID.RESET_ADAPTIVE_TRIGGERS, 0, { throwOnCommandError: false });
+          }
+          break;
+        case 'feedbackIfConnected':
+          if (this.snapshot.state === 'connected') await this.runFirmwarePlan('feedback', this.snapshot.settings, true);
+          break;
+        case 'firmwareSpeakerVolume':
+          await this.setFirmwareSpeakerVolume(step.value, true);
+          break;
+        case 'micKeepalive':
+          await this.updateMicKeepaliveEngine(Boolean(this.snapshot.status?.controllerConnected));
+          break;
+        case 'stopMicKeepalive':
+          await this.micKeepaliveEngine.stop();
+          break;
+        case 'readAudioStatus':
+          await this.readAudioStatus();
+          break;
+        case 'lightbarIfConnected':
+          if (this.snapshot.state === 'connected') {
+            await this.applyLightbarSettings(this.snapshot.settings, true, false);
+            await this.applyLightbarBatteryMode(this.snapshot.settings, true);
+          }
+          break;
+        case 'updatePowerSaving':
+          if (this.snapshot.state === 'connected') {
+            const previous = this.controllerPowerSavingActive;
+            this.controllerPowerSavingActive = this.isControllerPowerSavingActive(this.snapshot.settings);
+            if (previous !== this.controllerPowerSavingActive) {
+              await this.applyControllerPowerSavingSensitiveSettings(this.snapshot.settings, true);
+            }
+          }
+          break;
+        case 'chordsUnblocked':
+          await this.applyChordBindings({ ...this.snapshot.settings, edgeProfileSwitchingBlocked: false });
+          break;
+        case 'chords':
+          await this.applyChordBindings(this.snapshot.settings);
+          break;
+        case 'chordsIfConnected':
+          if (this.snapshot.state === 'connected') await this.applyChordBindings(this.snapshot.settings);
+          break;
+        case 'touchpadIfConnected':
+          if (this.snapshot.state === 'connected') await this.applyTouchpadZoneSettings(this.snapshot.settings, true);
+          break;
+        case 'turboIfConnected':
+          if (this.snapshot.state === 'connected') await this.applyTurboSettings(this.snapshot.settings, true);
+          break;
+        case 'restoreDefaults':
+          this.snapshot.settings = this.settingsStore.restoreDefaults();
+          break;
+      }
+    }, () => true);
+    await this.polling.runBridgePlan(callback, JSON.stringify(request));
+    return this.getSnapshot();
   }
 
   private async sendSettingCommand(
@@ -4196,10 +3308,21 @@ export class BridgeService extends EventEmitter {
     }
   }
 
-  private enqueueCommand<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.commandQueue.then(operation, operation);
-    this.commandQueue = run.catch(() => undefined);
-    return run;
+  private async enqueueBridgeEffect<T>(
+    queue: 'command' | 'shortcut',
+    operation: () => Promise<T>
+  ): Promise<T> {
+    let outcome: { value: T } | { error: unknown } | undefined;
+    await this.polling.enqueueEffect(queue, workflowCallback(async () => {
+      try {
+        outcome = { value: await operation() };
+      } catch (error) {
+        outcome = { error };
+      }
+    }, () => false));
+    if (!outcome) throw new Error('The bridge effect did not complete.');
+    if ('error' in outcome) throw outcome.error;
+    return outcome.value;
   }
 
   private acceptCommandTransportLoss(
@@ -4224,108 +3347,80 @@ export class BridgeService extends EventEmitter {
   }
 
   private async sendCommand(commandId: number, value: number, options: CommandOptions = {}) {
-    return this.enqueueCommand(async () => {
-      await this.ensureCompanionDevice(options.allowProtocolMismatch ? { allowProtocolMismatch: true } : undefined);
+    return this.enqueueBridgeEffect('command', async () => {
+      if (this.stopping) throw new Error('No companion bridge is connected.');
+      if (options.expectedTransport) {
+        if (this.device !== options.expectedTransport) throw new Error('No companion bridge is connected.');
+      } else {
+        await this.ensureCompanionDevice(options.allowProtocolMismatch ? { allowProtocolMismatch: true } : undefined);
+      }
       if (!this.device) {
         throw new Error('No companion bridge is connected.');
       }
 
-      const sequence = this.nextSequence();
+      const sequence = this.polling.nextCommandSequence();
       const protocolMinor = this.commandProtocolMinorFor(options);
       const previousSettingsRevision = this.snapshot.diagnostics.settingsRevision;
-      try {
-        const commandReport = protocolMinor === undefined
-          ? buildCommandReport(commandId, sequence, value, options.extraPayload)
-          : buildCommandReport(commandId, sequence, value, options.extraPayload, { protocolMinor });
-        await this.device.sendFeatureReport(commandReport);
-      } catch (error) {
-        if (!options.allowAckTransportLoss || !isBridgeTransportError(error)) {
-          throw error;
-        }
-        return this.acceptCommandTransportLoss(commandId, sequence, previousSettingsRevision);
-      }
       let ack: BridgeAckPayload;
       try {
-        const readAck = async () => {
-          const rawAckReport = await this.device!.getFeatureReport(REPORT_ID.ACK, REPORT_LENGTH);
-          return options.allowProtocolMismatch
-            ? parseAckReport(rawAckReport, { allowProtocolMismatch: true })
-            : parseAckReport(rawAckReport);
-        };
-        ack = await readAck();
-        if (options.deferredAckTimeoutMs !== undefined) {
-          const deadline = Date.now() + options.deferredAckTimeoutMs;
-          while (
-            (ack.commandId !== (commandId & 0xff) || ack.commandSequence !== sequence)
-            && Date.now() < deadline
-            && this.device
-          ) {
-            await new Promise<void>((resolve) => { setTimeout(resolve, DEFERRED_ACK_POLL_MS); });
-            ack = await readAck();
-          }
-        }
+        ack = await this.device.executeCommand(commandId, sequence, value, options.extraPayload, {
+          protocolMinor,
+          currentOrOlder: options.allowProtocolMismatch,
+          deferredAckTimeoutMs: options.deferredAckTimeoutMs
+        });
       } catch (error) {
         if (!options.allowAckTransportLoss || !isBridgeTransportError(error)) {
           throw error;
         }
         return this.acceptCommandTransportLoss(commandId, sequence, previousSettingsRevision);
       }
+      const decision = invokeBridgeCore<AckDecision>('orchestration.ack', {
+        ack, commandId, sequence,
+        previousRevision: previousSettingsRevision,
+        expectRevision: options.expectSettingsRevisionChange
+      });
       this.snapshot.diagnostics.lastAck = ack;
-      if (ack.commandId !== (commandId & 0xff) || ack.commandSequence !== sequence) {
-        const message = `Stale companion ACK: expected command 0x${(commandId & 0xff).toString(16).padStart(2, '0')} sequence ${sequence}, received command 0x${ack.commandId.toString(16).padStart(2, '0')} sequence ${ack.commandSequence}.`;
-        this.snapshot.diagnostics.lastError = message;
+      if (decision.state === 'stale') {
+        this.snapshot.diagnostics.lastError = decision.message;
         this.emitSnapshot();
-        throw new Error(message);
+        throw new Error(decision.message);
       }
       this.snapshot.diagnostics.settingsRevision = ack.settingsRevision;
-      this.snapshot.diagnostics.lastError = ack.resultCode === ACK_RESULT.OK ? null : ackUserMessage(ack.resultCode);
+      this.snapshot.diagnostics.lastError = decision.state === 'rejected' ? decision.message : null;
       this.emitSnapshot();
 
-      if (ack.resultCode !== ACK_RESULT.OK) {
-        if (options.throwOnCommandError === false) {
-          return ack;
-        }
-        throw new Error(ackUserMessage(ack.resultCode));
+      if (decision.state === 'rejected' && options.throwOnCommandError !== false) {
+        throw new Error(decision.message);
       }
-      if (
-        options.expectSettingsRevisionChange
-        && previousSettingsRevision !== null
-        && ack.settingsRevision === previousSettingsRevision
-      ) {
-        const message = 'Firmware accepted the setting but did not advance settings_revision.';
-        this.snapshot.diagnostics.lastError = message;
+      if (decision.state === 'unchanged') {
+        this.snapshot.diagnostics.lastError = decision.message;
         this.emitSnapshot();
-        throw new Error(message);
+        throw new Error(decision.message);
       }
       return ack;
     });
   }
 
   private async updateSystemAudioHapticsEngine(): Promise<void> {
-    if (this.hapticsTestActive) {
-      // Test Haptics owns the bridge frames and resumes this when it ends.
-      await this.systemAudioHapticsEngine.stop();
-      return;
-    }
     const settings = this.settingsStore.get();
-    if (
-      !this.systemAudioHapticsDesired(settings)
-      || !this.device
-      || !this.controllerAudioReady()
-      || !this.systemAudioHapticsSupported()
-    ) {
-      const wasPassthroughActive = this.systemAudioHapticsPassthroughActive;
-      this.systemAudioHapticsPassthroughActive = false;
-      this.resetSystemAudioHapticsRecovery();
-      await this.systemAudioHapticsEngine.stop();
-      if (wasPassthroughActive && this.device && this.audioReactiveHapticsSupported()) {
-        await this.applyAudioReactiveHapticsSettings(settings, false);
+    const action = invokeBridgeCore<'test' | 'disable' | 'backoff' | 'start'>('audio.action', {
+      ...this.audioRecoveryStatus(settings),
+      operation: 'update',
+      testing: this.hapticsTestActive,
+      supported: this.systemAudioHapticsSupported()
+    });
+    if (action !== 'start') {
+      if (action === 'disable') {
+        const wasPassthroughActive = this.systemAudioHapticsPassthroughActive;
+        this.systemAudioHapticsPassthroughActive = false;
+        this.resetSystemAudioHapticsRecovery();
+        await this.systemAudioHapticsEngine.stop();
+        if (wasPassthroughActive && this.device && this.audioReactiveHapticsSupported()) {
+          await this.applyAudioReactiveHapticsSettings(settings, false);
+        }
+      } else {
+        await this.systemAudioHapticsEngine.stop();
       }
-      return;
-    }
-
-    if (Date.now() < this.systemAudioHapticsRetryAt) {
-      await this.systemAudioHapticsEngine.stop();
       return;
     }
 
@@ -4377,23 +3472,26 @@ export class BridgeService extends EventEmitter {
   // Back off exponentially up to 30 s; a stable run resets the backoff.
   private scheduleSystemAudioHapticsRetry(): number {
     this.systemAudioHapticsRunningSince = null;
-    const delay = Math.min(
-      SYSTEM_AUDIO_HAPTICS_MAX_RETRY_MS,
-      SYSTEM_AUDIO_HAPTICS_RETRY_MS * 2 ** Math.min(this.systemAudioHapticsFailures, 6)
-    );
-    this.systemAudioHapticsFailures += 1;
-    this.systemAudioHapticsRetryAt = Date.now() + delay;
-    return delay;
+    const retry = invokeBridgeCore<{ delay: number; failures: number; retryAt: number }>('audio.retry', {
+      now: Date.now(),
+      failures: this.systemAudioHapticsFailures,
+      baseMs: SYSTEM_AUDIO_HAPTICS_RETRY_MS,
+      maxMs: SYSTEM_AUDIO_HAPTICS_MAX_RETRY_MS
+    });
+    this.systemAudioHapticsFailures = retry.failures;
+    this.systemAudioHapticsRetryAt = retry.retryAt;
+    return retry.delay;
   }
 
   private noteSystemAudioHapticsHelperExited(): void {
-    const runningSince = this.systemAudioHapticsRunningSince;
+    const action = invokeBridgeCore<'ignore' | 'reset' | 'retry'>('audio.exit', {
+      started: this.systemAudioHapticsRunningSince,
+      now: Date.now(),
+      stableMs: SYSTEM_AUDIO_HAPTICS_STABLE_MS
+    });
     this.systemAudioHapticsRunningSince = null;
-    if (runningSince === null) {
-      // The helper never finished starting; the failed start already backed off.
-      return;
-    }
-    if (Date.now() - runningSince >= SYSTEM_AUDIO_HAPTICS_STABLE_MS) {
+    if (action === 'ignore') return;
+    if (action === 'reset') {
       this.systemAudioHapticsFailures = 0;
       return;
     }
@@ -4420,25 +3518,10 @@ export class BridgeService extends EventEmitter {
     if (typeof source !== 'object' || source === null || source.kind !== 'app-session') {
       return true;
     }
-    const normalize = (value: string | null | undefined) => value?.trim().toLowerCase() || null;
-    const path = normalize(source.processPath);
-    const executable = normalize(source.executableName);
-    const sessions = await this.listAudioHapticsSessions();
-    return sessions.some((session) => {
-      if (
-        session.processId <= 0
-        || session.state === 'expired'
-        || session.processId === this.systemAudioHapticsExitedAppProcessId
-      ) {
-        return false;
-      }
-      if (path) {
-        return normalize(session.processPath) === path;
-      }
-      if (executable) {
-        return normalize(session.executableName) === executable;
-      }
-      return session.processId === source.processId;
+    return invokeBridgeCore<boolean>('audio.available', {
+      source,
+      sessions: await this.listAudioHapticsSessions(),
+      exitedPid: this.systemAudioHapticsExitedAppProcessId
     });
   }
 
@@ -4449,51 +3532,34 @@ export class BridgeService extends EventEmitter {
 
     try {
       const settings = this.settingsStore.get();
-      if (line.startsWith('system audio haptics helper exited')) {
-        this.noteSystemAudioHapticsHelperExited();
-        return;
-      }
-      if (
-        line.includes('route-changed')
-        && this.systemAudioHapticsDesired(settings)
-      ) {
-        this.resetSystemAudioHapticsRecovery();
-        const exitedApp = /reason=app-session-exited processId=(\d+)/.exec(line);
-        if (exitedApp) {
-          this.systemAudioHapticsExitedAppProcessId = Number(exitedApp[1]);
-        }
-        await this.systemAudioHapticsEngine.stop();
-        await this.updateSystemAudioHapticsEngine();
-        return;
-      }
-
-      if (
-        line.includes('system-haptics-bypassed')
-        && line.includes('reason=source-is-bridge')
-        && this.systemAudioHapticsDesired(settings)
-      ) {
-        if (!this.systemAudioHapticsPassthroughActive) {
-          this.systemAudioHapticsPassthroughActive = true;
+      const event = invokeBridgeCore<{
+        kind: 'exit' | 'route' | 'enable-passthrough' | 'disable-passthrough' | 'ignore';
+        exitedPid?: number | null;
+      }>('audio.event', {
+        line,
+        desired: this.systemAudioHapticsDesired(settings),
+        passthrough: this.systemAudioHapticsPassthroughActive
+      });
+      switch (event.kind) {
+        case 'exit':
+          this.noteSystemAudioHapticsHelperExited();
+          break;
+        case 'route':
+          this.resetSystemAudioHapticsRecovery();
+          this.systemAudioHapticsExitedAppProcessId = event.exitedPid ?? null;
+          await this.systemAudioHapticsEngine.stop();
+          await this.updateSystemAudioHapticsEngine();
+          break;
+        case 'enable-passthrough':
+        case 'disable-passthrough':
+          this.systemAudioHapticsPassthroughActive = event.kind === 'enable-passthrough';
           if (this.device && this.audioReactiveHapticsSupported()) {
             await this.applyAudioReactiveHapticsSettings(settings, false);
           }
           this.emitSnapshot();
-        }
-        return;
-      }
-
-      if (
-        this.systemAudioHapticsPassthroughActive
-        && (
-          line.includes('source=system-haptics-mirror')
-          || line.includes('status: recording-started')
-        )
-      ) {
-        this.systemAudioHapticsPassthroughActive = false;
-        if (this.device && this.audioReactiveHapticsSupported()) {
-          await this.applyAudioReactiveHapticsSettings(settings, false);
-        }
-        this.emitSnapshot();
+          break;
+        case 'ignore':
+          break;
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -4523,20 +3589,27 @@ export class BridgeService extends EventEmitter {
   // Relaunches a helper that exited or failed to start once its backoff has
   // elapsed. Settings reapply starts it for a new connection, and a persona
   // switch in progress restarts it when the switch completes.
+  private audioRecoveryStatus(settings: CompanionSettings) {
+    return {
+      now: Date.now(),
+      retryAt: this.systemAudioHapticsRetryAt,
+      desired: this.systemAudioHapticsDesired(settings),
+      attached: this.device !== null,
+      controllerReady: this.controllerAudioReady()
+    };
+  }
+
   private async recoverSystemAudioHapticsIfDue(): Promise<void> {
-    if (
-      this.systemAudioHapticsEngine.isActive()
-      || this.reapplyActive
-      || this.reappliedSessionKey === null
-      || this.reappliedSessionKey !== this.sessionKey
-      || Date.now() < this.systemAudioHapticsRetryAt
-      || (this.hostPersonaTransition !== null && this.hostPersonaTransition.completedAt === null)
-      || !this.device
-      || !this.controllerAudioReady()
-      || !this.systemAudioHapticsDesired(this.settingsStore.get())
-    ) {
-      return;
-    }
+    const due = invokeBridgeCore<boolean>('audio.action', {
+      ...this.audioRecoveryStatus(this.settingsStore.get()),
+      operation: 'recover',
+      active: this.systemAudioHapticsEngine.isActive(),
+      reapplying: this.reapplyActive,
+      appliedSession: this.polling.appliedSessionKey(),
+      session: this.polling.sessionKey(),
+      transitioning: this.hostPersonaTransition !== null && this.hostPersonaTransition.completedAt === null
+    });
+    if (!due) return;
     if (this.systemAudioHapticsWaitingForApp && !await this.selectedAudioHapticsAppAvailable()) {
       this.systemAudioHapticsRetryAt = Date.now() + SYSTEM_AUDIO_HAPTICS_APP_CHECK_MS;
       return;
@@ -4545,129 +3618,140 @@ export class BridgeService extends EventEmitter {
   }
 
   private async poll(): Promise<void> {
-    const now = Date.now();
-    if (now < this.pollPausedUntil) {
-      return;
-    }
-    await this.refreshBridgeCensusIfDue();
+    if (this.stopping) return;
+    let rawDevices: HidDeviceSummary[] = [];
+    let status: BridgeStatusPayload | null = null;
+    let deviceIdentity: CompanionDeviceIdentityPayload | null = null;
+    let transition: HostPersonaTransition | null = null;
+    let completedPersona: HostPersonaMode | null = null;
+    let settings: CompanionSettings;
+    const current = () => {
+      if (!status) throw new Error('Bridge status is unavailable.');
+      return status;
+    };
 
-    const rawDevices = await this.refreshUnavailableDevices();
-    let status: BridgeStatusPayload | null;
-    try {
-      status = await this.openAndReadStatus();
-    } catch (error) {
-      if (!(error instanceof ProtocolError)) {
-        throw error;
-      }
-      this.noteControllerUnavailableForToasts();
-      this.snapshot = {
-        state: 'incompatible',
-        message: FIRMWARE_UPDATE_REQUIRED_MESSAGE,
-        status: null,
-        settings: this.settingsStore.get(),
-        diagnostics: this.withAudioDebugDiagnostics({
-          ...emptyDiagnostics(rawDevices),
-          hidPath: this.devicePath,
-          lastError: error.message,
-          lastPollAt: Date.now()
-        })
-      };
-      this.emitSnapshot();
-      return;
-    }
-    if (!status) {
-      this.closeDevice();
-      this.markBridgeUnavailableAfterDisconnect(rawDevices, this.normalFirmwarePresent(rawDevices));
-      this.emitSnapshot();
-      return;
-    }
-    if (!await this.verifyBridgeIdentityProbe(rawDevices)) {
-      return;
-    }
-    if (this.openedDeviceCensusCheckPending) {
-      this.openedDeviceCensusCheckPending = false;
-      // A bridge that just attached, or came back on a new path, is listed
-      // with its name and rank as it connects, not at the next census.
-      if (this.devicePath && !this.bridgeCensusHasPath(this.devicePath)) {
-        await this.refreshBridgeCensus();
-      }
-    }
+    const effects: Record<string, (input: unknown) => unknown> = {
+      'census-state': () => ({
+        now: Date.now(),
+        lastAt: this.lastBridgeCensusAt,
+        interval: this.bridgeCensusSource.isResident() ? BRIDGE_CENSUS_INTERVAL_MS : ONE_SHOT_BRIDGE_CENSUS_INTERVAL_MS
+      }),
+      'refresh-census': () => this.refreshBridgeCensus(),
+      discover: async () => { rawDevices = await this.refreshUnavailableDevices(); },
+      'read-status': async () => {
+        try {
+          status = await this.openAndReadStatus();
+          return { status };
+        } catch (error) {
+          if (!(error instanceof ProtocolError)) throw error;
+          return { protocolError: error.message };
+        }
+      },
+      'publish-protocol-error': (message) => this.publishIncompatiblePoll(rawDevices, null, String(message)),
+      'close-device': () => this.closeDevice(),
+      'publish-missing': () => {
+        this.markBridgeUnavailableAfterDisconnect(rawDevices, this.normalFirmwarePresent(rawDevices));
+        this.emitSnapshot();
+      },
+      'probe-identity': () => this.verifyBridgeIdentityProbe(rawDevices),
+      'take-attach-census': () => {
+        if (!this.openedDeviceCensusCheckPending) return null;
+        this.openedDeviceCensusCheckPending = false;
+        return { path: this.devicePath, listed: Boolean(this.devicePath && this.bridgeCensusHasPath(this.devicePath)) };
+      },
+      'publish-old-firmware': (message) => this.publishIncompatiblePoll(rawDevices, current(), String(message)),
+      'advance-persona': (now) => {
+        transition = this.advanceHostPersonaTransition(current(), Number(now));
+        completedPersona = this.consumeCompletedHostPersonaMode();
+        return {
+          transitioning: transition !== null,
+          completed: completedPersona,
+          notify: this.settingsStore.get().notifyPersonaChange
+        };
+      },
+      'notify-persona': (persona) => this.emit('toast', {
+        title: 'DS5 Bridge',
+        body: `Switched to ${hostPersonaModeLabel(persona as HostPersonaMode)} mode`
+      } satisfies BridgeToast),
+      'stop-controller-audio': () => this.stopControllerAudioPolling(),
+      'trigger-trace': () => this.readTriggerTraceThrottled(),
+      'feedback-trace': () => this.readFeedbackTraceThrottled(),
+      'firmware-log': () => this.readFirmwareLog(),
+      'audio-debug': () => this.readAudioDebugThrottled(true),
+      'audio-status': () => this.readAudioStatus(),
+      'device-identity': async () => { deviceIdentity = await this.readDeviceIdentity(); },
+      'update-identity-and-notify': () => {
+        this.updateConnectedDeviceIdentity(deviceIdentity, current().controllerConnected);
+        this.maybeEmitStatusToasts(current());
+      },
+      now: () => Date.now(),
+      'device-path': () => this.devicePath,
+      'read-reset-evidence': async () => { this.resetEvidence = await this.readResetEvidence(); },
+      'prepare-settings': () => {
+        settings = this.applyBoundControllerProfile();
+        return { duplex: settings.duplexMicEnabled, micMuted: settings.micMuted };
+      },
+      'sync-mute': (muted) => {
+        settings = this.settingsStore.update(customSettingUpdate({ micMuted: muted === true }));
+      },
+      'publish-connected': (update) => this.publishConnectedPoll(
+        rawDevices, current(), settings, deviceIdentity, transition, update as BridgeDiagnostics['firmwareUpdateAvailable']
+      ),
+      'schedule-rediscovery': () => this.scheduleHostPersonaTransitionPoll(),
+      'restore-render': () => this.restoreHostPersonaDefaultRenderIfReady(current()),
+      'restart-audio': () => this.restartSystemAudioHapticsAfterPersonaTransition(completedPersona!),
+      'recover-audio': () => this.recoverSystemAudioHapticsIfDue(),
+      'mic-keepalive': () => this.updateMicKeepaliveEngine(current().controllerConnected),
+      'power-saving': () => this.syncControllerPowerSavingState(settings),
+      reapply: () => this.queueStartupReapply(),
+      'speaker-ahead': () => this.sendSpeakerSettingsAhead(settings),
+      shortcuts: () => this.pollShortcutEvent()
+    };
+    await this.polling.pollOnce(workflowCallback((operation, input) => {
+      if (!Object.hasOwn(effects, operation)) throw new Error(`Unknown status effect: ${operation}`);
+      return effects[operation](input);
+    }, () => true), JSON.stringify({
+      now: Date.now(),
+      minimumFirmware: MIN_SUPPORTED_FIRMWARE_VERSION,
+      bundledFirmware: BUNDLED_FIRMWARE_VERSION
+    }));
+  }
 
-    if (!isSupportedFirmwareVersion(status.firmwareVersion)) {
-      this.noteControllerUnavailableForToasts();
-      this.snapshot = {
-        state: 'incompatible',
-        message: FIRMWARE_UPDATE_REQUIRED_MESSAGE,
-        status,
-        settings: this.settingsStore.get(),
-        diagnostics: this.withAudioDebugDiagnostics({
-          hidPath: this.devicePath,
+  private publishIncompatiblePoll(
+    rawDevices: HidDeviceSummary[], status: BridgeStatusPayload | null, message: string
+  ): void {
+    this.noteControllerUnavailableForToasts();
+    this.snapshot = {
+      state: 'incompatible',
+      message: FIRMWARE_UPDATE_REQUIRED_MESSAGE,
+      status,
+      settings: this.settingsStore.get(),
+      diagnostics: this.withAudioDebugDiagnostics({
+        ...emptyDiagnostics(rawDevices),
+        hidPath: this.devicePath,
+        ...(status && {
           protocolVersion: status.protocolVersion,
           uptimeSeconds: status.uptimeSeconds,
           settingsRevision: status.settingsRevision,
-          lastAck: this.snapshot.diagnostics.lastAck,
-          lastError: `Firmware ${status.firmwareVersion} is too old for this companion app. Update the bridge firmware to ${MIN_SUPPORTED_FIRMWARE_VERSION} or newer.`,
-          firmwareUpdateAvailable: null,
-          lastPollAt: Date.now(),
-          rawDevices,
-          deviceIdentity: null
-        })
-      };
-      this.emitSnapshot();
-      return;
-    }
+          lastAck: this.snapshot.diagnostics.lastAck
+        }),
+        lastError: message,
+        lastPollAt: Date.now()
+      })
+    };
+    this.emitSnapshot();
+  }
 
-    const transition = this.advanceHostPersonaTransition(status, now);
-    const completedHostPersonaMode = this.consumeCompletedHostPersonaMode();
-    if (completedHostPersonaMode && this.settingsStore.get().notifyPersonaChange) {
-      this.emit('toast', {
-        title: 'DS5 Bridge',
-        body: `Switched to ${hostPersonaModeLabel(completedHostPersonaMode)} mode`
-      } satisfies BridgeToast);
-    }
-    const controllerAudioReady = this.controllerAudioReady(status);
-
-    if (!controllerAudioReady) {
-      await this.stopControllerAudioPolling();
-    }
-    await this.readTriggerTraceThrottled();
-    await this.readFeedbackTraceThrottled();
-    await this.readFirmwareLog();
-    await this.readAudioDebugThrottled(true);
-    await this.readAudioStatus();
-    const deviceIdentity = await this.readDeviceIdentity();
-    this.updateConnectedDeviceIdentity(deviceIdentity, status.controllerConnected);
-    this.maybeEmitStatusToasts(status);
-
-    const previousUptime = this.lastUptimeSeconds;
-    const isNewSession = this.sessionKey === null
-      || this.sessionPath !== this.devicePath
-      || (previousUptime !== null && status.uptimeSeconds < previousUptime)
-      || previousUptime === null;
-
-    if (isNewSession) {
-      this.sessionKey = `${this.devicePath ?? 'unknown'}:${Date.now()}`;
-      this.sessionPath = this.devicePath;
-      this.resetStartupReapplyState();
-      this.bridgeHasSpeakerSettings = false;
-      this.speakerSettingsAheadAttempts = 0;
-      // Captured once per bridge boot, so read it once per session.
-      this.resetEvidence = await this.readResetEvidence();
-    }
-    this.lastUptimeSeconds = status.uptimeSeconds;
-
-    let settings = this.applyBoundControllerProfile();
-    if (
-      this.reappliedSessionKey === this.sessionKey
-      && settings.duplexMicEnabled
-      && settings.micMuted !== status.micMuted
-    ) {
-      settings = this.settingsStore.update(customSettingUpdate({ micMuted: status.micMuted }));
-    }
-    const state = transition ? 'transitioning' : 'connected';
-
+  private publishConnectedPoll(
+    rawDevices: HidDeviceSummary[],
+    status: BridgeStatusPayload,
+    settings: CompanionSettings,
+    deviceIdentity: CompanionDeviceIdentityPayload | null,
+    transition: HostPersonaTransition | null,
+    update: BridgeDiagnostics['firmwareUpdateAvailable']
+  ): void {
     this.snapshot = {
-      state,
+      state: transition ? 'transitioning' : 'connected',
       message: transition ? this.hostPersonaTransitionMessage(transition) : 'Companion firmware connected',
       status,
       settings: {
@@ -4681,7 +3765,7 @@ export class BridgeService extends EventEmitter {
         settingsRevision: status.settingsRevision,
         lastAck: this.snapshot.diagnostics.lastAck,
         lastError: null,
-        firmwareUpdateAvailable: firmwareUpdateAvailable(status.firmwareVersion),
+        firmwareUpdateAvailable: update,
         lastPollAt: Date.now(),
         rawDevices,
         deviceIdentity,
@@ -4690,37 +3774,6 @@ export class BridgeService extends EventEmitter {
       personaTransition: transition
     };
     this.emitSnapshot();
-    if (transition) {
-      this.scheduleHostPersonaTransitionPoll();
-    }
-    await this.restoreHostPersonaDefaultRenderIfReady(status);
-    if (completedHostPersonaMode) {
-      await this.restartSystemAudioHapticsAfterPersonaTransition(completedHostPersonaMode);
-    } else {
-      await this.recoverSystemAudioHapticsIfDue();
-    }
-    await this.updateMicKeepaliveEngine(status.controllerConnected);
-    await this.syncControllerPowerSavingState(settings);
-
-    if (status.controllerConnected) {
-      this.controllerConnected = true;
-      if (this.controllerConnectedSince === 0) {
-        this.controllerConnectedSince = Date.now();
-      }
-      void this.reapplySettingsUntilSettled();
-    } else {
-      if (this.controllerConnected) {
-        this.resetStartupReapplyState();
-      }
-      this.controllerConnected = false;
-      this.controllerConnectedSince = 0;
-      this.reapplyAttempt = 0;
-      this.nextReapplyAt = 0;
-      if (!transition) {
-        await this.sendSpeakerSettingsAhead(settings);
-      }
-    }
-    await this.pollShortcutEvent();
   }
 
   private commandProtocolMinorFor(options: CommandOptions): number | undefined {
@@ -4731,14 +3784,6 @@ export class BridgeService extends EventEmitter {
     return version?.major === PROTOCOL_MAJOR && version.minor <= PROTOCOL_MINOR
       ? version.minor
       : undefined;
-  }
-
-  private rememberIncompatibleProtocolVersion(report: ArrayLike<number>): void {
-    try {
-      this.incompatibleCompanionProtocolVersion = readReportProtocolVersion(report, REPORT_ID.STATUS);
-    } catch {
-      this.incompatibleCompanionProtocolVersion = null;
-    }
   }
 
   private async ensureCompanionDevice(options: { allowProtocolMismatch?: boolean } = {}): Promise<void> {
@@ -4755,61 +3800,77 @@ export class BridgeService extends EventEmitter {
     }
   }
 
-  private async openAndReadStatus() {
-    try {
-      if (!this.device) {
-        const transitionActive = this.isHostPersonaTransitionActive();
-        if (
-          transitionActive
-          && this.bridgeCensusSource.isResident()
-          && Date.now() - this.lastBridgeCensusAt >= HOST_PERSONA_TRANSITION_OPEN_RETRY_MS
-        ) {
-          // The bridge is reattaching as its new persona; look for its new path
-          // now, as Kitsune Input does, not at the next scheduled census.
-          await this.refreshBridgeCensus();
-        }
-        const devicePath = this.preferredBridgePathForOpen();
-        if (devicePath === null) {
-          return null;
-        }
-        this.device = await WinUsbCompanionTransport.open({
-          retryTimeoutMs: transitionActive ? HOST_PERSONA_TRANSITION_OPEN_RETRY_MS : 0,
-          devicePath
+  private async openAndReadStatus(): Promise<BridgeStatusPayload | null> {
+    let selectedPath: string | undefined;
+    let protocolError: ProtocolError | undefined;
+    let status: BridgeStatusPayload | null = null;
+    const effects: Record<string, (input: unknown) => unknown> = {
+      'transport-state': () => ({
+        stopping: this.stopping,
+        attached: Boolean(this.device),
+        transitioning: this.isHostPersonaTransitionActive(),
+        now: Date.now(),
+        lastCensus: this.lastBridgeCensusAt,
+        resident: this.bridgeCensusSource.isResident(),
+        retryMs: HOST_PERSONA_TRANSITION_OPEN_RETRY_MS
+      }),
+      'refresh-census': () => this.refreshBridgeCensus(),
+      'select-path': () => {
+        const path = this.preferredBridgePathForOpen();
+        if (path === null) return false;
+        selectedPath = path;
+        return true;
+      },
+      open: async (retryTimeoutMs) => {
+        if (this.stopping) throw new Error('No companion bridge is connected.');
+        const device = await WinUsbCompanionTransport.open({
+          retryTimeoutMs: Number(retryTimeoutMs), devicePath: selectedPath
         });
-        this.deviceOpenGeneration += 1;
-        const openedDevice = this.device;
-        this.device.on('error', (error: Error) => this.publishError(error));
-        this.device.on('close', () => {
-          void this.handleCompanionTransportClose(openedDevice);
-        });
-        this.devicePath = this.device.path;
-        this.openedDeviceCensusCheckPending = true;
-        this.syncAudioHelperBridgeTarget();
-        this.shortcutFeaturePollRetryAt = 0;
-        this.lastUptimeSeconds = null;
-        this.sessionKey = null;
-        this.sessionPath = null;
-        this.resetStartupReapplyState();
-      }
-      const rawStatusReport = await this.device.getFeatureReport(REPORT_ID.STATUS, REPORT_LENGTH);
-      let status: BridgeStatusPayload;
-      try {
-        status = parseStatusReport(rawStatusReport);
-        this.incompatibleCompanionProtocolVersion = null;
-      } catch (error) {
-        if (isProtocolMismatch(error)) {
-          this.rememberIncompatibleProtocolVersion(rawStatusReport);
+        if (this.stopping) {
+          device.close();
+          throw new Error('No companion bridge is connected.');
         }
-        throw error;
+        this.attachTransport(device);
+      },
+      close: () => this.closeDevice(),
+      read: async () => {
+        const device = this.device;
+        if (!device) return;
+        try {
+          const value = await device.readStatus();
+          if (this.device === device) {
+            status = value;
+            this.incompatibleCompanionProtocolVersion = null;
+          }
+        } catch (error) {
+          if (this.device !== device) return;
+          if (!(error instanceof ProtocolError)) throw error;
+          protocolError = error;
+          if (isProtocolMismatch(error)) {
+            this.incompatibleCompanionProtocolVersion =
+              (error as ProtocolError & { reportProtocolVersion?: ReportProtocolVersion }).reportProtocolVersion ?? null;
+          }
+        }
       }
-      return status;
-    } catch (error) {
-      if (error instanceof ProtocolError) {
-        throw error;
-      }
-      this.closeDevice();
-    }
-    return null;
+    };
+    await this.polling.readBridgeStatus(workflowCallback((operation, input) => {
+      if (!Object.hasOwn(effects, operation)) throw new Error(`Unknown transport effect: ${operation}`);
+      return effects[operation](input);
+    }, () => true));
+    if (protocolError) throw protocolError;
+    return status;
+  }
+
+  private attachTransport(device: WinUsbCompanionTransport): void {
+    this.device = device;
+    this.deviceOpenGeneration += 1;
+    device.on('error', (error: Error) => this.publishError(error));
+    device.on('close', () => { void this.handleCompanionTransportClose(device); });
+    this.devicePath = device.path;
+    this.openedDeviceCensusCheckPending = true;
+    this.syncAudioHelperBridgeTarget();
+    this.polling.shortcutReadCompleted();
+    this.polling.resetSession(false);
   }
 
   private async handleCompanionTransportClose(closedDevice: WinUsbCompanionTransport): Promise<void> {
@@ -4828,300 +3889,152 @@ export class BridgeService extends EventEmitter {
   }
 
   private maybeEmitStatusToasts(status: BridgeStatusPayload): void {
-    const settings = this.settingsStore.get();
-    const controllerConnected = status.controllerConnected;
-    // The bridge keeps the last controller report across a disconnect, so the
-    // poll that first sees a reconnect can still carry the old battery level.
-    let connectedThisPoll = false;
-
-    if (
-      settings.notifyControllerConnection
-      && this.previousControllerConnected !== null
-      && this.previousControllerConnected !== controllerConnected
-    ) {
-      if (controllerConnected) {
-        this.connectToastDeadline = Date.now() + CONNECT_TOAST_BATTERY_WAIT_MS;
-        connectedThisPoll = true;
-      } else {
-        this.connectToastDeadline = null;
-        this.emit('toast', {
-          title: 'DS5 Bridge',
-          body: 'Controller disconnected'
-        } satisfies BridgeToast);
-      }
-    }
-    this.previousControllerConnected = controllerConnected;
-
-    if (
-      this.connectToastDeadline !== null
-      && !connectedThisPoll
-      && (status.batteryPercent !== null || Date.now() >= this.connectToastDeadline)
-    ) {
-      this.connectToastDeadline = null;
-      if (settings.notifyControllerConnection && controllerConnected) {
-        this.emit('toast', {
-          title: 'DS5 Bridge',
-          body: status.batteryPercent === null
-            ? 'Controller connected'
-            : `Controller connected — battery ${controllerBatteryText(status.batteryPercent, status.rawPowerState)}`
-        } satisfies BridgeToast);
-      }
-    }
-
-    const lowBattery = controllerConnected
-      && status.batteryPercent !== null
-      && status.batteryPercent <= LOW_BATTERY_PERCENT;
-    if (settings.notifyLowBattery && lowBattery && !this.lowBatteryToastActive) {
-      this.emit('toast', {
-        title: 'DS5 Bridge',
-        body: `Controller battery low: ${status.batteryPercent}%`
-      } satisfies BridgeToast);
-    }
-    this.lowBatteryToastActive = lowBattery;
+    this.dispatchStatusNotifications(status);
   }
 
   private noteControllerUnavailableForToasts(): void {
-    const settings = this.settingsStore.get();
-    if (settings.notifyControllerConnection && this.previousControllerConnected === true) {
-      this.emit('toast', {
-        title: 'DS5 Bridge',
-        body: 'Controller disconnected'
-      } satisfies BridgeToast);
-    }
-    this.previousControllerConnected = false;
-    this.connectToastDeadline = null;
-    this.lowBatteryToastActive = false;
+    this.dispatchStatusNotifications(null);
   }
 
-  private resetStartupReapplyState(): void {
-    this.reapplyGeneration += 1;
-    this.reappliedSessionKey = null;
-    this.controllerConnected = false;
-    this.controllerConnectedSince = 0;
-    this.reapplyAttempt = 0;
-    this.nextReapplyAt = 0;
+  private dispatchStatusNotifications(status: BridgeStatusPayload | null): void {
+    const settings = this.settingsStore.get();
+    const next = invokeBridgeCore<{
+      connected: boolean; deadline: number | null; low: boolean; messages: string[];
+    }>('orchestration.statusNotifications', {
+      previous: this.previousControllerConnected,
+      deadline: this.connectToastDeadline,
+      wasLow: this.lowBatteryToastActive,
+      unavailable: status === null,
+      connected: status?.controllerConnected,
+      battery: status?.batteryPercent,
+      power: status?.rawPowerState,
+      notifyConnection: settings.notifyControllerConnection,
+      notifyLow: settings.notifyLowBattery,
+      now: Date.now(),
+      batteryWaitMs: CONNECT_TOAST_BATTERY_WAIT_MS,
+      lowThreshold: LOW_BATTERY_PERCENT
+    });
+    this.previousControllerConnected = next.connected;
+    this.connectToastDeadline = next.deadline;
+    this.lowBatteryToastActive = next.low;
+    for (const body of next.messages) {
+      this.emit('toast', { title: 'DS5 Bridge', body } satisfies BridgeToast);
+    }
   }
 
   private async reapplySettingsUntilSettled(): Promise<void> {
-    if (!this.sessionKey || this.activeReapplyGeneration !== null || this.reappliedSessionKey === this.sessionKey) {
-      return;
-    }
-    const now = Date.now();
-    if (now < this.nextReapplyAt) {
-      return;
-    }
-    if (this.controllerConnectedSince && now - this.controllerConnectedSince < STARTUP_REAPPLY_MIN_SETTLE_MS) {
-      this.nextReapplyAt = this.controllerConnectedSince + STARTUP_REAPPLY_MIN_SETTLE_MS;
-      return;
-    }
-
-    const generation = this.reapplyGeneration;
-    this.activeReapplyGeneration = generation;
-    let reapplied = false;
+    const task = JSON.parse(this.polling.beginReapply(Date.now())) as
+      { generation: number; expectRevision: boolean } | null;
+    if (!task) return;
     try {
-      const settings = this.settingsStore.get();
-      await this.applyCurrentSettings(settings, this.reapplyAttempt === 0);
-      if (generation !== this.reapplyGeneration) {
-        return;
-      }
-      this.reappliedSessionKey = this.sessionKey;
-      this.bridgeHasSpeakerSettings = true;
-      reapplied = true;
+      await this.runFirmwarePlan('apply', this.settingsStore.get(), task.expectRevision, {
+        reapplyGeneration: task.generation
+      });
     } catch (error) {
-      if (generation !== this.reapplyGeneration) {
-        return;
-      }
-      const retryDelay = STARTUP_REAPPLY_RETRY_DELAYS_MS[
-        Math.min(this.reapplyAttempt, STARTUP_REAPPLY_RETRY_DELAYS_MS.length - 1)
-      ] ?? 0;
-      this.reapplyAttempt += 1;
-      this.nextReapplyAt = Date.now() + retryDelay;
-      this.publishError(error);
-    } finally {
-      if (this.activeReapplyGeneration === generation) {
-        this.activeReapplyGeneration = null;
-      }
+      if (this.polling.finishReapply(task.generation, false, Date.now())) this.publishError(error);
+      return;
     }
-    if (reapplied && generation === this.reapplyGeneration) {
+    if (this.polling.finishReapply(task.generation, true, Date.now())) {
       await this.updateSystemAudioHapticsEngine();
     }
   }
 
-  private get reapplyActive(): boolean {
-    return this.activeReapplyGeneration !== null;
+  private queueStartupReapply(): void {
+    if (this.stopping || this.reapplyWork) return;
+    this.reapplyWork = this.reapplySettingsUntilSettled()
+      .catch((error) => this.publishError(error))
+      .finally(() => { this.reapplyWork = null; });
   }
 
-  // A bridge that has just started plays its speaker at the firmware defaults,
-  // and the full re-send waits for a controller. A speaker the user silenced
-  // (Headphones Only, or Speaker off) was then heard for about half a second
-  // on the first connect. The bridge keeps its settings across the USB
-  // re-attach a controller connection causes, so the speaker settings go out
-  // while it is still waiting for one.
+  private get reapplyActive(): boolean {
+    return this.polling.reapplyActive();
+  }
+
+  // Send speaker settings while waiting for the controller, before USB reattaches.
   private async sendSpeakerSettingsAhead(settings: CompanionSettings): Promise<void> {
-    if (this.bridgeHasSpeakerSettings || this.speakerSettingsAheadAttempts >= SPEAKER_SETTINGS_AHEAD_MAX_ATTEMPTS) {
-      return;
-    }
-    this.speakerSettingsAheadAttempts += 1;
+    const generation = this.polling.beginSpeakerPreload();
+    if (generation == null) return;
     try {
       await this.applySpeakerSettings(settings, false);
-      this.bridgeHasSpeakerSettings = true;
+      this.polling.speakerPreloaded(generation);
     } catch {
-      // The next status poll tries again, and the full re-send follows once a
-      // controller connects either way.
+      // The next status poll may retry, or the full reapply will follow on connect.
     }
   }
 
   private async applyCurrentSettings(settings: CompanionSettings, expectSettingsRevisionChange: boolean): Promise<void> {
-    await this.sendCommand(
-      COMMAND_ID.SET_LIGHTBAR_RESTORE_ENABLED,
-      settings.lightbarRestoreEnabled ? 1 : 0,
-      { expectSettingsRevisionChange }
-    );
-    await this.applyLightbarSettings(settings, expectSettingsRevisionChange);
-    await this.applyLightbarBatteryMode(settings, expectSettingsRevisionChange);
-    await this.sendCommand(COMMAND_ID.SET_MUTE_BUTTON_ACTION, muteButtonModeValue(settings.muteButtonMode), {
-      expectSettingsRevisionChange,
-      extraPayload: [
-        settings.muteKeyboardUsage,
-        encodeMuteKeyboardOptions(
-          settings.muteKeyboardModifiers,
-          settings.muteKeyboardBehavior,
-          settings.muteButtonMode === 'keyboard' && settings.muteKeyboardChordStarterEnabled
-        )
-      ]
-    });
-    await this.sendCommand(COMMAND_ID.SET_RADIAL_DEADZONES, 0, {
-      expectSettingsRevisionChange,
-      extraPayload: buildRadialDeadzonePayload(
-        settings.leftStickRadialDeadzonePercent,
-        settings.rightStickRadialDeadzonePercent
-      )
-    });
-    await this.sendCommand(COMMAND_ID.SET_HAPTICS_GAIN, this.effectiveHapticsGain(settings), {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(COMMAND_ID.SET_HAPTICS_BUFFER_LENGTH, settings.hapticsBufferLength, {
-      expectSettingsRevisionChange
-    });
-    {
-      const interleave = clampAudioInterleaveValues(
-        settings.audioInterleaveMaxConsecutiveAudioSends,
-        settings.audioInterleaveStateMaxAgeUs
-      );
-      await this.sendCommand(COMMAND_ID.SET_AUDIO_INTERLEAVE, interleave.maxConsecutiveAudioSends, {
-        expectSettingsRevisionChange,
-        throwOnCommandError: false,
-        extraPayload: [interleave.stateMaxAgeUs & 0xff, (interleave.stateMaxAgeUs >> 8) & 0xff]
-      });
-    }
-    await this.applyAudioReactiveHapticsSettings(settings, expectSettingsRevisionChange);
-    if (!this.reapplyActive) {
-      await this.updateSystemAudioHapticsEngine();
-    }
-    await this.sendCommand(
-      COMMAND_ID.SET_CLASSIC_RUMBLE_GAIN,
-      this.effectiveClassicRumbleGain(settings),
-      { expectSettingsRevisionChange }
-    );
-    await this.sendCommand(COMMAND_ID.SET_CLASSIC_RUMBLE_V1, settings.classicRumbleV1Enabled ? 1 : 0, {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(
-      COMMAND_ID.SET_TRIGGER_EFFECT_INTENSITY,
-      this.effectiveTriggerEffectIntensity(settings),
-      { expectSettingsRevisionChange }
-    );
-    if (!settings.adaptiveTriggersEnabled) {
-      await this.sendCommand(COMMAND_ID.RESET_ADAPTIVE_TRIGGERS, 0, { throwOnCommandError: false });
-    }
-    await this.applySpeakerSettings(settings, expectSettingsRevisionChange);
-    await this.applyMicSettings(settings, expectSettingsRevisionChange);
-    await this.sendCommand(COMMAND_ID.SET_LED_ENABLED, settings.ledEnabled ? 1 : 0, {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(COMMAND_ID.SET_PLAYER_LED_ENABLED, settings.playerLedEnabled ? 1 : 0, {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(COMMAND_ID.SET_IDLE_DISCONNECT_ENABLED, settings.idleDisconnectEnabled ? 1 : 0, {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(COMMAND_ID.SET_IDLE_DISCONNECT_TIMEOUT, settings.idleDisconnectTimeoutMinutes, {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(
-      COMMAND_ID.SET_USB_SUSPEND_DISCONNECT_ENABLED,
-      settings.usbSuspendDisconnectEnabled ? 1 : 0,
-      { expectSettingsRevisionChange }
-    );
-    await this.sendCommand(
-      COMMAND_ID.SET_DOCK_POWER_OFF_ENABLED,
-      settings.dockPowerOffEnabled ? 1 : 0,
-      { expectSettingsRevisionChange }
-    );
-    await this.sendCommand(
-      COMMAND_ID.SET_WAKE_ON_CONNECT,
-      settings.wakeOnConnectEnabled ? 1 : 0,
-      { expectSettingsRevisionChange }
-    );
-    await this.sendCommand(
-      COMMAND_ID.SET_SLEEP_KEYBIND_ENABLED,
-      settings.sleepKeybindEnabled ? 1 : 0,
-      { expectSettingsRevisionChange }
-    );
-    await this.sendCommand(
-      COMMAND_ID.SET_SPEAKER_VOLUME_SHORTCUT_ENABLED,
-      settings.speakerVolumeShortcutEnabled ? 1 : 0,
-      { expectSettingsRevisionChange }
-    );
-    await this.applyButtonRemapping(settings, expectSettingsRevisionChange);
-    await this.applyTouchpadZoneSettings(settings, expectSettingsRevisionChange);
-    await this.applyTurboSettings(settings, expectSettingsRevisionChange);
-    if (settings.edgeProfileSwitchingBlocked) {
-      await this.sendCommand(
-        COMMAND_ID.SET_EDGE_PROFILE_SWITCHING_BLOCKED,
-        1,
-        { expectSettingsRevisionChange }
-      );
-    }
-    await this.applyChordBindings(settings);
-    if (!settings.edgeProfileSwitchingBlocked) {
-      await this.sendCommand(
-        COMMAND_ID.SET_EDGE_PROFILE_SWITCHING_BLOCKED,
-        0,
-        { expectSettingsRevisionChange }
-      );
-    }
-    await this.sendCommand(
-      COMMAND_ID.SET_POLLING_RATE_MODE,
-      pollingRateModeValue(settings.pollingRateMode),
-      { expectSettingsRevisionChange }
-    );
-    await this.sendCommand(
-      COMMAND_ID.SET_HOST_PERSONA,
-      hostPersonaModeValue(settings.hostPersonaMode),
-      { expectSettingsRevisionChange }
-    );
+    await this.runFirmwarePlan('apply', settings, expectSettingsRevisionChange);
   }
 
-  // A refresh (reconnect reapply, power-saving change) must not replace a
-  // color a game is showing, so firmware only saves it while a game owns the
-  // lightbar. An explicit change from the app always shows at once.
+  private async runFirmwarePlan(
+    plan: FirmwarePlan,
+    settings: CompanionSettings,
+    expectSettingsRevisionChange: boolean,
+    parameters?: { brightness: number; refresh: boolean } | { reapplyGeneration: number }
+  ): Promise<void> {
+    const callback = workflowCallback(async (_operation, payload) => {
+      const step = payload as FirmwarePlanStep;
+      switch (step.type) {
+        case 'command':
+          await this.sendCommand(COMMAND_ID[step.id], step.value, {
+            ...(step.skipRevision ? {} : { expectSettingsRevisionChange }),
+            ...(step.payload ? { extraPayload: step.payload } : {}),
+            ...(step.ignoreResult ? { throwOnCommandError: false } : {})
+          });
+          break;
+        case 'lightbar':
+          await this.applyLightbarSettings(settings, expectSettingsRevisionChange);
+          break;
+        case 'battery-mode':
+          await this.applyLightbarBatteryMode(settings, expectSettingsRevisionChange);
+          break;
+        case 'haptics-gain':
+          await this.sendCommand(COMMAND_ID.SET_HAPTICS_GAIN, this.effectiveHapticsGain(settings), { expectSettingsRevisionChange });
+          break;
+        case 'classic-rumble-gain':
+          await this.sendCommand(COMMAND_ID.SET_CLASSIC_RUMBLE_GAIN, this.effectiveClassicRumbleGain(settings), { expectSettingsRevisionChange });
+          break;
+        case 'trigger-intensity':
+          await this.sendCommand(COMMAND_ID.SET_TRIGGER_EFFECT_INTENSITY, this.effectiveTriggerEffectIntensity(settings), { expectSettingsRevisionChange });
+          break;
+        case 'audio-haptics':
+          await this.applyAudioReactiveHapticsSettings(settings, expectSettingsRevisionChange);
+          break;
+        case 'audio-engine':
+          await this.updateSystemAudioHapticsEngine();
+          break;
+        case 'speaker':
+          await this.applySpeakerSettings(settings, expectSettingsRevisionChange);
+          break;
+        case 'speaker-volume':
+          await this.setFirmwareSpeakerVolume(step.value, expectSettingsRevisionChange);
+          break;
+        case 'remap':
+          await this.applyButtonRemapping(settings, expectSettingsRevisionChange);
+          break;
+        case 'touchpad':
+          await this.applyTouchpadZoneSettings(settings, expectSettingsRevisionChange);
+          break;
+        case 'turbo':
+          await this.applyTurboSettings(settings, expectSettingsRevisionChange);
+          break;
+        case 'chords':
+          await this.applyChordBindings(settings);
+          break;
+      }
+    }, () => true);
+    await this.polling.runBridgePlan(callback, JSON.stringify({ plan, settings, ...parameters }));
+  }
+
+  // Keep a game's current lightbar color when settings are reapplied.
   private async applyLightbarSettings(
     settings: CompanionSettings,
     expectSettingsRevisionChange: boolean,
     refresh = true
   ): Promise<void> {
-    const color = settings.lightbarEnabled ? parseHexColor(settings.lightbarColor) : { red: 0, green: 0, blue: 0 };
-    await this.sendCommand(
-      COMMAND_ID.SET_LIGHTBAR_COLOR,
-      this.effectiveLightbarBrightness(settings),
-      {
-        expectSettingsRevisionChange,
-        extraPayload: [color.red, color.green, color.blue, refresh ? LIGHTBAR_COLOR_REFRESH_FLAG : 0]
-      }
-    );
-    await this.sendCommand(COMMAND_ID.SET_LIGHTBAR_OVERRIDE, (!settings.lightbarEnabled || settings.lightbarOverrideEnabled) ? 1 : 0, {
-      expectSettingsRevisionChange
+    await this.runFirmwarePlan('lightbar', settings, expectSettingsRevisionChange, {
+      brightness: this.effectiveLightbarBrightness(settings),
+      refresh
     });
   }
 
@@ -5135,38 +4048,7 @@ export class BridgeService extends EventEmitter {
   }
 
   private async applySpeakerSettings(settings: CompanionSettings, expectSettingsRevisionChange: boolean): Promise<void> {
-    // Auto goes first: a Speaker Gain change refreshes the speaker route, and
-    // with Auto on that route must already carry the game's gain, not the app's.
-    await this.sendCommand(COMMAND_ID.SET_SPEAKER_GAIN_AUTO, settings.speakerGainAutoEnabled ? 1 : 0, {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(COMMAND_ID.SET_SPEAKER_GAIN, settings.speakerGainLevel, {
-      expectSettingsRevisionChange
-    });
-    await this.sendCommand(COMMAND_ID.SET_HEADPHONES_ONLY, settings.headphonesOnlyEnabled ? 1 : 0, {
-      expectSettingsRevisionChange
-    });
-    await this.setFirmwareSpeakerVolume(settings.speakerEnabled ? settings.speakerVolumePercent : 0, expectSettingsRevisionChange);
-  }
-
-  private async applyMicSettings(settings: CompanionSettings, expectSettingsRevisionChange: boolean): Promise<void> {
-    const options = { expectSettingsRevisionChange };
-    const sendEnabled = () => this.sendCommand(
-      COMMAND_ID.SET_DUPLEX_ENABLED,
-      settings.duplexMicEnabled ? 1 : 0,
-      options
-    );
-    // An enabled, muted mic lights the controller's mute LED. Disable before
-    // muting and set the mute state before enabling so a reapply that changes
-    // Mic Enabled does not flash the LED.
-    if (!settings.duplexMicEnabled) {
-      await sendEnabled();
-    }
-    await this.sendCommand(COMMAND_ID.SET_MIC_VOLUME, settings.micVolumePercent, options);
-    await this.sendCommand(COMMAND_ID.SET_MIC_MUTE, settings.micMuted ? 1 : 0, options);
-    if (settings.duplexMicEnabled) {
-      await sendEnabled();
-    }
+    await this.runFirmwarePlan('speaker', settings, expectSettingsRevisionChange);
   }
 
   private async setFirmwareSpeakerVolume(percent: number, expectSettingsRevisionChange: boolean): Promise<void> {
@@ -5177,11 +4059,6 @@ export class BridgeService extends EventEmitter {
     if (this.snapshot.status) {
       this.snapshot.status.speakerVolumePercent = value;
     }
-  }
-
-  private nextSequence(): number {
-    this.commandSequence = (this.commandSequence + 1) & 0xff;
-    return this.commandSequence;
   }
 
   private publishError(error: unknown): void {
@@ -5211,15 +4088,6 @@ export class BridgeService extends EventEmitter {
     return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
   }
 
-  private async refreshBridgeCensusIfDue(): Promise<void> {
-    const intervalMs = this.bridgeCensusSource.isResident()
-      ? BRIDGE_CENSUS_INTERVAL_MS
-      : ONE_SHOT_BRIDGE_CENSUS_INTERVAL_MS;
-    if (Date.now() - this.lastBridgeCensusAt >= intervalMs) {
-      await this.refreshBridgeCensus();
-    }
-  }
-
   private async refreshBridgeCensus(): Promise<void> {
     this.lastBridgeCensusAt = Date.now();
     try {
@@ -5243,99 +4111,30 @@ export class BridgeService extends EventEmitter {
     return Boolean(this.bridgeCensus?.bridges.some((bridge) => BridgeService.bridgePathsEqual(bridge.path, path)));
   }
 
-  /**
-   * Keeps the selection on its bridge, by ID, when the bridge comes back on a
-   * new path, as Kitsune Input's bridge registry does. A bridge-only path is
-   * not saved for it, since the bridge moves again when a controller
-   * connects; the transport still opens it.
-   *
-   * The bridge leaves USB for a moment whenever it changes persona or a
-   * controller connects, disconnects or is swapped, and may come back on a
-   * path no identity records yet. So the selection stays on it through a mode
-   * switch and for SELECTED_BRIDGE_REATTACH_GRACE_MS after it was last listed,
-   * and while any unnamed bridge has not been checked (see
-   * verifyBridgeIdentityProbe). Only then, if one other known bridge is left,
-   * is that bridge selected with its own workspace.
-   */
+  private connectionSelection(settings: CompanionSettings) {
+    return {
+      census: this.bridgeCensus?.bridges ?? [],
+      identities: settings.bridgeIdentities,
+      selectedPath: settings.selectedBridgePath,
+      selectedUniqueId: settings.selectedBridgeUniqueId,
+      activePath: this.device?.path ?? null,
+      activeUniqueId: this.connectedBridgeUniqueId,
+      probedPaths: [...this.probedBridgePaths]
+    };
+  }
+
   private followSelectedBridge(): void {
-    const settings = this.settingsStore.get();
-    const selectedPath = settings.selectedBridgePath;
-    if (!selectedPath) {
-      return;
-    }
-    const moved = this.selectedIdentityBridge(settings);
-    if (moved) {
-      this.selectedBridgeSeenAt = Date.now();
-      if (!isBridgeOnlyPath(moved.path) && !BridgeService.bridgePathsEqual(moved.path, selectedPath)) {
-        this.snapshot.settings = this.settingsStore.update({ selectedBridgePath: moved.path });
+    const now = Date.now();
+    const result = invokeBridgeCore<{ seen?: boolean; patch?: Partial<CompanionSettings> }>(
+      'connection.follow',
+      {
+        ...this.connectionSelection(this.settingsStore.get()),
+        transitionActive: this.isHostPersonaTransitionActive(),
+        inGrace: now - this.selectedBridgeSeenAt < SELECTED_BRIDGE_REATTACH_GRACE_MS
       }
-      return;
-    }
-    if (this.selectedPathStillNamesSelectedBridge(settings)) {
-      this.selectedBridgeSeenAt = Date.now();
-      return;
-    }
-    if (
-      this.isHostPersonaTransitionActive()
-      || Date.now() - this.selectedBridgeSeenAt < SELECTED_BRIDGE_REATTACH_GRACE_MS
-      // Probes look for a known ID; without one there is nothing to wait for.
-      || (settings.selectedBridgeUniqueId && this.uncheckedUnnamedBridge(settings))
-    ) {
-      return;
-    }
-    const onlyBridge = this.bridgeCensus?.bridges.length === 1 ? this.bridgeCensus.bridges[0] : null;
-    if (!onlyBridge) {
-      return;
-    }
-    const onlyUniqueId = this.uniqueIdForCensusBridge(onlyBridge, settings);
-    if (onlyUniqueId) {
-      this.snapshot.settings = this.settingsStore.update({
-        selectedBridgePath: onlyBridge.path,
-        selectedBridgeUniqueId: onlyUniqueId
-      });
-    } else if (!settings.selectedBridgeUniqueId && !isBridgeOnlyPath(onlyBridge.path)) {
-      // Nothing says which bridge was selected; most likely this one, on a new path.
-      this.snapshot.settings = this.settingsStore.update({ selectedBridgePath: onlyBridge.path });
-    }
-  }
-
-  /** The saved path is listed and nothing names another bridge on it. */
-  private selectedPathStillNamesSelectedBridge(settings: CompanionSettings): boolean {
-    const selectedPath = settings.selectedBridgePath;
-    const row = selectedPath
-      ? this.bridgeCensus?.bridges.find((bridge) => BridgeService.bridgePathsEqual(bridge.path, selectedPath))
-      : undefined;
-    if (!row) {
-      return false;
-    }
-    const rowUniqueId = this.uniqueIdForCensusBridge(row, settings);
-    return !rowUniqueId || !settings.selectedBridgeUniqueId || rowUniqueId === settings.selectedBridgeUniqueId;
-  }
-
-  /** Listed bridges no identity names and no probe has checked: any may be the selected one on a new path. */
-  private uncheckedUnnamedBridges(settings: CompanionSettings): BridgeCensusEntry[] {
-    return this.bridgeCensus?.bridges.filter((bridge) => (
-      !this.uniqueIdForCensusBridge(bridge, settings)
-      && !this.probedBridgePaths.has(bridge.path.toLowerCase())
-    )) ?? [];
-  }
-
-  private uncheckedUnnamedBridge(settings: CompanionSettings): boolean {
-    return this.uncheckedUnnamedBridges(settings).length > 0;
-  }
-
-  /** Where the selected bridge's identity appears in the census, preferring the connected path. */
-  private selectedIdentityBridge(settings: CompanionSettings): BridgeCensusEntry | null {
-    const uniqueId = settings.selectedBridgeUniqueId;
-    if (!uniqueId) {
-      return null;
-    }
-    const candidates = this.bridgeCensus?.bridges.filter((bridge) => (
-      this.uniqueIdForCensusBridge(bridge, settings) === uniqueId
-    )) ?? [];
-    return candidates.find((bridge) => BridgeService.bridgePathsEqual(bridge.path, this.device?.path ?? null))
-      ?? candidates[0]
-      ?? null;
+    );
+    if (result.seen) this.selectedBridgeSeenAt = now;
+    if (result.patch) this.snapshot.settings = this.settingsStore.update(result.patch);
   }
 
   private activeBridgePath(): string | null {
@@ -5354,39 +4153,18 @@ export class BridgeService extends EventEmitter {
    * path is tried as before.
    */
   private preferredBridgePathForOpen(): string | null | undefined {
-    this.bridgeIdentityProbe = null;
-    const settings = this.settingsStore.get();
-    const selectedPath = settings.selectedBridgePath;
-    const selectedUniqueId = settings.selectedBridgeUniqueId;
-    const bridges = this.bridgeCensus?.bridges ?? [];
-    if (bridges.length === 0 || (!selectedPath && !selectedUniqueId)) {
-      return selectedPath ?? undefined;
-    }
-    // While a persona switch is in flight, a path with another persona's USB
-    // IDs is the attachment the bridge is leaving; opening it again only
-    // holds a handle Windows waits on.
     const switchingTo = this.hostPersonaTransition && this.hostPersonaTransition.completedAt === null
       ? this.hostPersonaTransition.to
       : null;
-    const leaving = (path: string) => switchingTo !== null && pathShowsOtherHostPersona(path, switchingTo);
-    const moved = this.selectedIdentityBridge(settings);
-    if (moved) {
-      return leaving(moved.path) ? null : moved.path;
-    }
-    if (!selectedUniqueId) {
-      if (selectedPath && this.bridgeCensusHasPath(selectedPath)) {
-        return selectedPath;
-      }
-      return bridges.length === 1 ? bridges[0].path : null;
-    }
-    const candidates = this.uncheckedUnnamedBridges(settings).filter((bridge) => !leaving(bridge.path));
-    const candidate = candidates.find((bridge) => BridgeService.bridgePathsEqual(bridge.path, selectedPath))
-      ?? candidates[0];
-    if (!candidate) {
-      return null;
-    }
-    this.bridgeIdentityProbe = { path: candidate.path, expectedUniqueId: selectedUniqueId };
-    return candidate.path;
+    const leavingUsbIds = switchingTo === null ? [] : Object.entries(HOST_PERSONA_USB_IDS)
+      .filter(([persona]) => persona !== switchingTo).map(([, usbIds]) => usbIds);
+    const result = invokeBridgeCore<{
+      path: string | null;
+      useDefault?: boolean;
+      probe?: { path: string; expectedUniqueId: string };
+    }>('connection.open', { ...this.connectionSelection(this.settingsStore.get()), leavingUsbIds });
+    this.bridgeIdentityProbe = result.probe ?? null;
+    return result.useDefault ? undefined : result.path;
   }
 
   /**
@@ -5489,19 +4267,18 @@ export class BridgeService extends EventEmitter {
 
   private applyBoundControllerProfile(): CompanionSettings {
     const settings = this.settingsStore.get();
-    const mac = this.connectedControllerMac;
-    if (!mac || this.bindingAppliedForMac === mac) {
+    const binding = invokeBridgeCore<{ appliedFor: string; profile: string | null } | null>('profiles.binding', {
+      mac: this.connectedControllerMac,
+      appliedFor: this.bindingAppliedForMac,
+      bindings: settings.controllerBindings,
+      selected: settings.selectedControllerProfileId,
+      profileIds: settings.controllerProfiles.map((profile) => profile.id)
+    });
+    if (!binding) {
       return settings;
     }
-    this.bindingAppliedForMac = mac;
-    const profileId = settings.controllerBindings[mac];
-    if (!profileId || profileId === settings.selectedControllerProfileId) {
-      return settings;
-    }
-    if (!settings.controllerProfiles.some((profile) => profile.id === profileId)) {
-      return settings;
-    }
-    return this.settingsStore.selectControllerProfile(profileId);
+    this.bindingAppliedForMac = binding.appliedFor;
+    return binding.profile ? this.settingsStore.selectControllerProfile(binding.profile) : settings;
   }
 
   /**
@@ -5655,7 +4432,7 @@ export class BridgeService extends EventEmitter {
     if (this.unavailableDiscoveryRequested && !force) {
       return this.unavailableDevices;
     }
-    // node-hid performs a full system-wide HID enumeration here. Keep the
+    // The HID diagnostic scan performs a full system-wide enumeration. Keep the
     // initial scan used to classify normal controller firmware, but never
     // repeat it from the 500 ms poll. Explicit user refreshes and actual
     // transport-loss events may force another scan.
@@ -5667,6 +4444,7 @@ export class BridgeService extends EventEmitter {
   private closeDevice(): void {
     const device = this.device;
     this.device = null;
+    if (device) this.polling.resetSession(true);
     this.resetEvidence = null;
     this.connectedBridgeUniqueId = null;
     this.connectedControllerMac = null;
@@ -5698,13 +4476,9 @@ export class BridgeService extends EventEmitter {
       return;
     }
 
-    this.lastUptimeSeconds = null;
-    this.sessionKey = null;
-    this.sessionPath = null;
-    this.activeReapplyGeneration = null;
+    this.polling.resetSession(true);
     this.noteControllerUnavailableForToasts();
     this.lowBatteryToastActive = false;
-    this.resetStartupReapplyState();
     this.snapshot = {
       state: normalFirmwarePresent ? 'normal-firmware' : 'no-bridge',
       message: normalFirmwarePresent
@@ -5717,6 +4491,7 @@ export class BridgeService extends EventEmitter {
   }
 
   private emitSnapshot(): void {
+    this.polling.setControllerConnected(this.snapshot.status?.controllerConnected);
     const personaTransition = this.snapshot.state === 'transitioning'
       ? this.hostPersonaTransitionMaskSnapshot()
       : this.hostPersonaTransitionSnapshot();
@@ -5727,7 +4502,7 @@ export class BridgeService extends EventEmitter {
     };
     // Most calls change nothing the renderer shows. Compare first and deep-clone
     // only the snapshot that is actually delivered.
-    const stickInputPreview = this.stickInputPreviewLeaseUntil > Date.now()
+    const stickInputPreview = this.polling.previewActive(Date.now())
       ? this.stickInputPreview
       : null;
     const signature = JSON.stringify({

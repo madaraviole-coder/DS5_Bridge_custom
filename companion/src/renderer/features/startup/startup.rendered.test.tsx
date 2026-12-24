@@ -6,7 +6,6 @@ import type { BridgeSnapshot } from '@shared/types';
 import { App } from '../../App';
 import { RendererLocalization } from '../../composition/RendererLocalization';
 import { buttonByText, click, fixtureSnapshot, installBridgeMock, installDomStubs } from '../../test-support/app-harness';
-import { KITSUNE_ASK_SHOWN_AT_STORAGE_KEY } from '../kitsune-promotion/kitsune-ask-schedule';
 import { STARTUP_TUTORIAL_COMPLETED_STORAGE_KEY } from './startup-tutorial-storage';
 import { UI_THEME_PRESET_STORAGE_KEY } from '../../ui-theme-preferences';
 
@@ -87,13 +86,10 @@ describe('startup', () => {
     expect(next?.disabled).toBe(true);
     await click(featureStep!.querySelector('[aria-label="Toggle example effect"]'));
     expect(next?.disabled).toBe(false);
-    const finishedAt = Date.now();
     await click(next);
 
     expect(document.querySelector('.startup-tutorial-modal')).toBeNull();
     expect(document.querySelector('.kitsune-ask-modal, .kitsune-launch-offer-modal')).toBeNull();
     expect(window.localStorage.getItem(STARTUP_TUTORIAL_COMPLETED_STORAGE_KEY)).toBe('1');
-    // Finishing setup starts the day before the first Kitsune Input prompt.
-    expect(Number(window.localStorage.getItem(KITSUNE_ASK_SHOWN_AT_STORAGE_KEY))).toBeGreaterThanOrEqual(finishedAt);
   });
 });

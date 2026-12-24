@@ -60,17 +60,6 @@ import { BootloaderConfirmationDialog } from './features/bootloader-confirmation
 import { ControllerFeedbackPage, useControllerFeedbackController } from './features/controller-feedback';
 import { useAudioHapticsLabController } from './features/audio-haptics-lab';
 import { useSystemController } from './features/system-controls/use-system-controller';
-import {
-  KITSUNE_INPUT_POPUP_PURCHASE_URL,
-  KITSUNE_INPUT_POPUP_URL,
-  KitsuneInputLaunchOffer,
-  KitsuneInputMonthlyAsk,
-  KitsuneInputPromotionDialog,
-  KitsunePromotionBanner,
-  recordKitsuneAskShown,
-  useKitsuneLaunchOffer,
-  useKitsuneMonthlyAsk
-} from './features/kitsune-promotion';
 import type { BridgeSnapshot } from '../shared/types';
 
 const SUPPORT_URL = 'https://ko-fi.com/sundaymoments';
@@ -82,9 +71,6 @@ export function App() {
   const [dualSenseSection, setDualSenseSection] = useState<DualSenseSection>('audio');
   const [settingsReturnTab, setSettingsReturnTab] = useState<ControlTab>('overview');
   const { pendingAction, setPendingAction, beginAppAction, endAppAction } = useAppActionLock(snapshot !== null);
-  const [showKitsuneInputPromotion, setShowKitsuneInputPromotion] = useState(false);
-  // Opening the banner's dialog counts as this run's Kitsune Input prompt.
-  const [kitsunePromotionOpenedThisRun, setKitsunePromotionOpenedThisRun] = useState(false);
   const triggerLabOpen = activeControlTab === 'trigger-lab';
   const audioHapticsOpen = activeControlTab === 'audio-haptics';
   // Hidden or minimized, the app stops rendering snapshots and pauses its polling.
@@ -154,34 +140,6 @@ export function App() {
   const settingsPage = useSettingsPage(runtime, { notifications });
   const settingsNavigation = useSettingsNavigation({ focusTarget: settingsPage.focusTarget });
   const { windowDragging, beginWindowDrag } = useBridgeSnapshots(applySnapshot);
-  // No Kitsune Input prompt until a day after first-run setup finishes; then at
-  // most one per run, while the window is showing: the one-time launch offer,
-  // else the monthly ask, and neither once the banner's dialog has opened. Each
-  // starts a month before the next. Neither ever shows to anyone who chose
-  // "Don't show Kitsune Input promotions again" in an earlier version.
-  const kitsuneLaunchOffer = useKitsuneLaunchOffer({
-    eligible: Boolean(snapshot) && !snapshot?.settings.kitsuneInputLaunchOfferShown
-      && !snapshot?.settings.kitsuneInputPromotionDismissed,
-    blocked: startupTutorial.step !== 'done'
-      || !windowVisible
-      || Boolean(snapshot?.bootloaderConfirmation)
-      || kitsunePromotionOpenedThisRun,
-    markShown: () => {
-      recordKitsuneAskShown();
-      void runQuietAction(() => window.bridge.markKitsuneInputLaunchOfferShown());
-    }
-  });
-  const kitsuneMonthlyAsk = useKitsuneMonthlyAsk({
-    // That earlier choice also hides the banner and its dialog.
-    eligible: Boolean(snapshot?.settings.kitsuneInputLaunchOfferShown)
-      && !snapshot?.settings.kitsuneInputPromotionDismissed,
-    blocked: startupTutorial.step !== 'done'
-      || !windowVisible
-      || kitsuneLaunchOffer.shownThisRun
-      || Boolean(snapshot?.bootloaderConfirmation)
-      || kitsunePromotionOpenedThisRun
-  });
-
   function applySnapshot(next: BridgeSnapshot) {
     setSnapshot(next);
     buttonRemapping.syncSnapshot(next);
@@ -308,16 +266,6 @@ export function App() {
       onMinimize={() => void window.bridge.minimizeWindow()}
       onHide={() => void window.bridge.hideWindow()}
       closeButtonQuits={snapshot.settings.closeButtonQuits}
-      windowBarCenter={snapshot.settings.kitsuneInputPromotionDismissed ? null : (
-        <KitsunePromotionBanner
-          expanded={showKitsuneInputPromotion}
-          onOpen={() => {
-            notifications.close();
-            setShowKitsuneInputPromotion(true);
-            setKitsunePromotionOpenedThisRun(true);
-          }}
-        />
-      )}
       windowBarTools={(
         <>
           <ShellSupportBadge badgeUrl={kofiBadgeUrl} onOpen={() => void window.bridge.openExternal(SUPPORT_URL)} />
@@ -467,33 +415,6 @@ export function App() {
       )}
       overlays={(
         <>
-          {showKitsuneInputPromotion && !snapshot.settings.kitsuneInputPromotionDismissed && (
-            <KitsuneInputPromotionDialog
-              onClose={() => setShowKitsuneInputPromotion(false)}
-              onPurchase={() => void window.bridge.openExternal(KITSUNE_INPUT_POPUP_PURCHASE_URL)}
-              onLearnMore={() => void window.bridge.openExternal(KITSUNE_INPUT_POPUP_URL)}
-            />
-          )}
-
-          {kitsuneLaunchOffer.visible && (
-            <KitsuneInputLaunchOffer
-              onGet={() => {
-                void window.bridge.openExternal(KITSUNE_INPUT_POPUP_PURCHASE_URL);
-                kitsuneLaunchOffer.close();
-              }}
-              onLearnMore={() => void window.bridge.openExternal(KITSUNE_INPUT_POPUP_URL)}
-              onClose={kitsuneLaunchOffer.close}
-            />
-          )}
-
-          {kitsuneMonthlyAsk.visible && (
-            <KitsuneInputMonthlyAsk
-              onGet={() => void window.bridge.openExternal(KITSUNE_INPUT_POPUP_PURCHASE_URL)}
-              onLearnMore={() => void window.bridge.openExternal(KITSUNE_INPUT_POPUP_URL)}
-              onClose={kitsuneMonthlyAsk.close}
-            />
-          )}
-
           {startupTutorial.step !== 'done' && (
             <StartupTutorial
               featureExampleActive={startupTutorial.featureExampleActive}

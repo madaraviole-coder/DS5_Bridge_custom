@@ -883,7 +883,11 @@ describe('Wake-on-LAN Settings rendered behavior', () => {
       fillNetwork();
       // The service forces a fresh adapter list before trusting ownership; it fails now.
       discovery.fail = true;
-      await act(async () => button('Test and save').click());
+      const configure = vi.spyOn(real, 'configureWakeOnLan');
+      await act(async () => {
+        button('Test and save').click();
+        await configure.mock.results[0]?.value.catch(() => undefined);
+      });
       expect(container.querySelector('.wake-on-lan-result.bad[role="alert"]')?.textContent)
         .toBe('Couldn’t read this PC’s Ethernet adapters. Refresh to try again.');
       expect(send).not.toHaveBeenCalled();

@@ -11,7 +11,6 @@ import type {
   TriggerLabSide
 } from '../../types/app-types';
 import type { SettingsFocusTarget } from '../ui/FeatureTipsPanel';
-import { KitsuneInputPromotionDialog } from '../ui/KitsuneInputPromotionDialog';
 import { StartupTutorial, type StartupTutorialStep } from '../ui/StartupTutorial';
 import { DeviceCleanupConfirmModal } from './DeviceCleanupConfirmModal';
 import { ChordFunctionModal } from './ChordFunctionModal';
@@ -19,7 +18,6 @@ import { ProfileDialogModal } from './ProfileDialogModal';
 import { GameProfilesModal } from './GameProfilesModal';
 import { GameProfileDeleteModal } from './GameProfileDeleteModal';
 import { BridgeSettingsPreferencesModal } from './BridgeSettingsPreferencesModal';
-import { KITSUNE_INPUT_PURCHASE_URL, KITSUNE_INPUT_URL } from '../../constants/app-constants';
 
 export interface AppModalsProps {
   snapshot: BridgeSnapshot | null;
@@ -27,9 +25,6 @@ export interface AppModalsProps {
   pendingAction: string | null;
   runAction: (name: string, fn: () => Promise<any>) => Promise<any>;
 
-  // Kitsune Input Promotion
-  showKitsuneInputPromotion: boolean;
-  setShowKitsuneInputPromotion: (show: boolean) => void;
 
   // Startup Tutorial
   startupTutorialStep: StartupTutorialStep;
@@ -117,8 +112,6 @@ export function AppModals({
   connected,
   pendingAction,
   runAction,
-  showKitsuneInputPromotion,
-  setShowKitsuneInputPromotion,
   startupTutorialStep,
   setStartupTutorialStep,
   startupTutorialFeatureActive,
@@ -187,18 +180,6 @@ export function AppModals({
 
   return (
     <>
-      {showKitsuneInputPromotion && !snapshot.settings.kitsuneInputPromotionDismissed && (
-        <KitsuneInputPromotionDialog
-          dismissing={pendingAction === 'dismiss-kitsune-input-promotion'}
-          onClose={() => setShowKitsuneInputPromotion(false)}
-          onPurchase={() => void window.bridge.openExternal(KITSUNE_INPUT_PURCHASE_URL)}
-          onLearnMore={() => void window.bridge.openExternal(KITSUNE_INPUT_URL)}
-          onDismissForever={() => {
-            setShowKitsuneInputPromotion(false);
-          }}
-        />
-      )}
-
       {startupTutorialStep !== 'done' && (
         <StartupTutorial
           step={startupTutorialStep}

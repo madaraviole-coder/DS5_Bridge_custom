@@ -76,8 +76,6 @@ import type {
   TriggerLabDraft
 } from '../types/app-types';
 
-export const KITSUNE_INPUT_URL = 'https://kitsuneinput.com/';
-export const KITSUNE_INPUT_PURCHASE_URL = 'https://ko-fi.com/s/d1f0a3b26f';
 export const HAPTICS_STEP = 20;
 export const STANDARD_FEEDBACK_GAIN_PERCENT = 200;
 export const BOOSTED_FEEDBACK_GAIN_PERCENT = 500;

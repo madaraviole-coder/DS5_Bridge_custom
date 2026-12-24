@@ -13,8 +13,8 @@ const outDir = path.join(companionDir, 'artifacts', `DS5 Bridge-win32-x64-${stam
 const appDir = path.join(outDir, 'resources', 'app');
 const assetDir = path.join('assets', 'controllers');
 const appIcon = path.join(repoDir, assetDir, 'ds5-bridge_app-icon-tile.ico');
-const audioHelperDir = path.join(companionDir, 'native', 'AudioHelper', 'bin', 'publish', 'win-x64');
-const windowsCleanupScript = path.join(repoDir, 'tools', 'windows', 'clean-ds5bridge-devices.ps1');
+const bridgeDeviceExe = path.join(companionDir, 'native', 'bridge-device', 'target', 'x86_64-pc-windows-msvc', 'release', 'ds5-bridge-device.exe');
+const bridgeCoreAddon = path.join(companionDir, 'native', 'bridge-core', 'target', 'x86_64-pc-windows-msvc', 'release', 'ds5-bridge-core.node');
 const picoUniversalFlashNukeUf2 = path.join(companionDir, 'firmware', 'pico-universal-flash-nuke.uf2');
 const picoUniversalFlashNukeSha256 = `${picoUniversalFlashNukeUf2}.sha256`;
 const appPackage = JSON.parse(fs.readFileSync(path.join(companionDir, 'package.json'), 'utf8'));
@@ -23,10 +23,6 @@ const appAssets = [
   'ds5-bridge_app-icon-tile.png',
   'ds5-bridge_mark.ico',
   'ds5-bridge_mark.png'
-];
-
-const runtimePackages = [
-  'node-hid'
 ];
 
 function gitValue(args, fallback = 'unknown') {
@@ -57,39 +53,17 @@ function sourceNotice() {
   ].join('\n') + '\n';
 }
 
-function copyRecursive(src, dest, filter = () => true) {
-  if (!filter(src)) {
-    return;
-  }
+function copyRecursive(src, dest) {
   const stat = fs.statSync(src);
   if (stat.isDirectory()) {
     fs.mkdirSync(dest, { recursive: true });
     for (const entry of fs.readdirSync(src)) {
-      copyRecursive(path.join(src, entry), path.join(dest, entry), filter);
+      copyRecursive(path.join(src, entry), path.join(dest, entry));
     }
     return;
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.copyFileSync(src, dest);
-}
-
-function copyPackage(packageName) {
-  const packagePath = path.join(companionDir, 'node_modules', packageName);
-  const packageJsonPath = path.join(packagePath, 'package.json');
-  if (!fs.existsSync(packageJsonPath)) {
-    throw new Error(`Missing runtime package ${packageName}`);
-  }
-
-  const targetPath = path.join(appDir, 'node_modules', packageName);
-  copyRecursive(packagePath, targetPath, (source) => {
-    const base = path.basename(source);
-    return base !== '.cache' && base !== '.bin';
-  });
-
-  const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
-  for (const dependency of Object.keys(packageJson.dependencies ?? {})) {
-    copyPackage(dependency);
-  }
 }
 
 if (!fs.existsSync(electronDist)) {
@@ -98,8 +72,11 @@ if (!fs.existsSync(electronDist)) {
 if (!fs.existsSync(path.join(companionDir, 'dist'))) {
   throw new Error('Companion dist is missing. Run npm run build first.');
 }
-if (!fs.existsSync(path.join(audioHelperDir, 'AudioHelper.exe'))) {
-  throw new Error('Audio helper is missing. Run npm run build:audio-helper first.');
+if (!fs.existsSync(bridgeDeviceExe)) {
+  throw new Error('Bridge device helper is missing. Run npm run build:bridge-device first.');
+}
+if (!fs.existsSync(bridgeCoreAddon)) {
+  throw new Error('Companion Rust core is missing. Run npm run build:bridge-core first.');
 }
 if (!fs.existsSync(picoUniversalFlashNukeUf2)) {
   throw new Error('Pico flash nuke UF2 is missing. Run npm run build:firmware-tools first.');
@@ -110,6 +87,7 @@ if (!fs.existsSync(picoUniversalFlashNukeSha256)) {
 
 copyRecursive(electronDist, outDir);
 copyRecursive(path.join(repoDir, 'NOTICE'), path.join(outDir, 'NOTICE'));
+copyRecursive(path.join(repoDir, 'lib', 'opus', 'COPYING'), path.join(outDir, 'OPUS-LICENSE.txt'));
 fs.writeFileSync(path.join(outDir, 'SOURCE.txt'), sourceNotice(), 'utf8');
 
 const electronExe = path.join(outDir, 'electron.exe');
@@ -136,12 +114,13 @@ copyRecursive(path.join(companionDir, 'package.json'), path.join(appDir, 'packag
 for (const asset of appAssets) {
   copyRecursive(path.join(repoDir, assetDir, asset), path.join(appDir, assetDir, asset));
 }
-copyRecursive(audioHelperDir, path.join(outDir, 'resources', 'native', 'AudioHelper'));
-copyRecursive(windowsCleanupScript, path.join(outDir, 'resources', 'tools', 'windows', 'clean-ds5bridge-devices.ps1'));
+copyRecursive(bridgeDeviceExe, path.join(outDir, 'resources', 'native', 'bridge-device', 'ds5-bridge-device.exe'));
+copyRecursive(bridgeCoreAddon, path.join(outDir, 'resources', 'native', 'bridge-core', 'ds5-bridge-core.node'));
+const speakerTestFile = 'test-speaker-tone-silence-tail.mp3';
+copyRecursive(
+  path.join(companionDir, 'src', 'renderer', 'assets', speakerTestFile),
+  path.join(outDir, 'resources', 'native', 'bridge-device', speakerTestFile)
+);
 copyRecursive(picoUniversalFlashNukeUf2, path.join(outDir, 'resources', 'firmware', 'pico-universal-flash-nuke.uf2'));
 copyRecursive(picoUniversalFlashNukeSha256, path.join(outDir, 'resources', 'firmware', 'pico-universal-flash-nuke.uf2.sha256'));
-for (const packageName of runtimePackages) {
-  copyPackage(packageName);
-}
-
 console.log(`Packaged companion at ${outDir}`);

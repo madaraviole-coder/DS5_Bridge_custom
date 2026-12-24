@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process';
-import { resolveAudioHelperPath } from './audio-helper';
+import type { execFile } from 'node:child_process';
+import { runBridgeHelper } from './bridge-core';
+import { resolveBridgeDeviceHelperPath } from './bridge-device-helper';
 
 // Ported from Kitsune Input's Windows host one-shot runner. DS5 Bridge's
 // read-only Windows queries live in its audio helper.
@@ -26,19 +27,26 @@ export interface AudioHelperOneShotOptions {
   maxBuffer?: number;
 }
 
-const defaultDependencies: AudioHelperOneShotDependencies = { execFile, resolveAudioHelperPath };
-
 /** Runs one bounded helper command asynchronously and resolves its stdout. */
 export function runAudioHelperOneShot(
   args: string[],
   options: AudioHelperOneShotOptions,
-  dependencies: AudioHelperOneShotDependencies = defaultDependencies
+  dependencies?: AudioHelperOneShotDependencies
 ): Promise<string> {
   let helperPath: string;
   try {
-    helperPath = dependencies.resolveAudioHelperPath();
+    helperPath = (dependencies?.resolveAudioHelperPath ?? resolveBridgeDeviceHelperPath)();
   } catch (error) {
     return Promise.reject(new AudioHelperUnavailableError('The audio helper is missing.', error));
+  }
+  if (!dependencies) {
+    return runBridgeHelper(helperPath, args, options.timeoutMs, options.maxBuffer ?? 64 * 1024).then((result) => {
+      if (result.code === 0) return result.stdout;
+      if (result.notFound || result.code === 2) {
+        throw new AudioHelperUnavailableError(`The audio helper does not support ${args[0] ?? 'this command'}.`);
+      }
+      throw new Error(result.stderr.trim() || result.error || `Audio helper exited (${result.code ?? 'unknown'}).`);
+    });
   }
   return new Promise((resolve, reject) => {
     dependencies.execFile(helperPath, args, {

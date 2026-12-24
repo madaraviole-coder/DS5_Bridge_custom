@@ -12,7 +12,7 @@ Install these tools before building:
 - Arm GNU Toolchain `15.2.Rel1` (`arm-none-eabi-gcc` `15.2.1`).
 - Raspberry Pi Pico SDK `2.3.0`.
 - Node.js `22`.
-- .NET SDK `9.0`.
+- Rust and the Visual Studio C++ build tools for the Windows companion.
 - Windows, for building and running the companion app.
 
 The firmware CI currently builds with Pico SDK `2.3.0` and TinyUSB commit
@@ -63,6 +63,10 @@ not part of upstream pico-sdk.
 
 ## Companion App
 
+For Windows builds, install Rust with the
+`x86_64-pc-windows-msvc` target, and Visual Studio Build Tools with the
+Desktop development with C++ workload.
+
 Install dependencies from the lockfile and run the checks:
 
 ```powershell
@@ -81,8 +85,7 @@ setup:
 
 ```powershell
 npm ci --ignore-scripts
-npm rebuild electron esbuild node-hid electron-winstaller --ignore-scripts=false
-npm run build:audio-helper
+npm rebuild electron esbuild electron-winstaller --ignore-scripts=false
 npm run typecheck
 npm test
 ```
@@ -93,17 +96,12 @@ Build the companion app:
 npm run build
 ```
 
-`npm run build` publishes the audio helper from:
-
-```text
-companion/native/AudioHelper
-```
-
-The helper output is written to:
-
-```text
-companion/native/AudioHelper/bin/publish/win-x64
-```
+`npm run build` compiles the Rust executable and Node-API addon, then builds
+the Electron application. The executable handles WinUSB, device
+discovery, keyboard chords, WASAPI, process and audio session monitoring,
+firmware file operations, and Wake-on-LAN. Build or test the native components
+with `npm run build:bridge-device`, `npm run build:bridge-core`, and
+`npm run test:native`.
 
 Packaging also builds the repo-owned Pico Universal Flash Nuke utility from
 `tools/pico-universal-flash-nuke`, then writes the bundled UF2 and manifest used
@@ -134,8 +132,8 @@ Build the Windows installer:
 npm run installer:win
 ```
 
-The installer build includes the published audio helper and Pico Universal Flash
-Nuke UF2/manifest as Electron extra resources.
+The installer includes the Rust bridge device helper, speaker test tone, and Pico
+Universal Flash Nuke UF2/manifest as Electron extra resources.
 
 ### Installer Upgrades
 
@@ -195,14 +193,20 @@ The workflow definition must be present on the repository's default branch for
 GitHub's **Run workflow** button to expose it, but all beta source and submodules
 are checked out from `port-dev`.
 
-## Audio Helper Runtime
+## Windows Companion Host
 
-The audio helper is published as a self-contained Windows x64 build so end
-users do not need to install a separate .NET runtime. Developer machines still
-need the .NET SDK to build or publish the helper locally. The helper is used for
-audio session discovery, audio-reactive haptics mirroring, default endpoint
-setup, speaker test playback, mic keepalive, media metadata, game discovery, and
-icon extraction.
+The Windows x64 package includes the Rust device executable and the Rust
+Node-API addon. The executable handles WASAPI audio, native device discovery,
+USB transport, and Windows integrations. The addon handles IPC routing,
+asynchronous helper processes and WinUSB requests, polling and discovery
+cadence, bridge sessions, startup settings reapply, device command and input
+queues, settings actions, profiles,
+bridge selection, Wake-on-LAN configuration, bootloader confirmation, and the
+local Mods HTTP and MCP server. Emergency Windows device repair uses the addon
+to launch the Rust helper with UAC. The helper uses Windows PnP enumeration
+and applies the device and USB cache cleanup rules. Electron connects the
+sandboxed preload to the native router, presents snapshots and notifications,
+and supplies window, dialog, and tray integration.
 
 Enable helper diagnostics while developing companion-side audio integrations:
 
@@ -210,6 +214,14 @@ Enable helper diagnostics while developing companion-side audio integrations:
 $env:DS5_BRIDGE_AUDIO_HELPER_DIAGNOSTICS="1"
 cd companion
 npm run dev
+```
+
+Run the standalone audio diagnostics from the repository root after building
+the device executable:
+
+```powershell
+npm --prefix companion run build:bridge-device
+node tools/audio-haptics-battery.mjs --source system --mode all --json
 ```
 
 ## Project Layout
@@ -224,5 +236,7 @@ npm run dev
 | `src/usb.cpp` | TinyUSB audio control callbacks and runtime settings fallback. |
 | `src/usb_descriptors.c` | USB device, configuration, HID report, audio, and string descriptors. |
 | `companion/` | Electron companion app source, protocol parser, HID service, assets, and UI. |
-| `companion/native/AudioHelper/` | Native audio helper source. |
+| `companion/native/bridge-device/` | Rust host for the desktop companion. |
+| `companion/native/bridge-core/` | Rust Node-API addon for settings, profiles, bridge selection, and Mods. |
+| `companion/native/AudioHelper/` | Previous .NET implementation kept for reference. |
 | `.github/workflows` | CI and release builds. |

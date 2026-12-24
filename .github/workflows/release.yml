@@ -156,11 +156,6 @@ jobs:
           cache: npm
           cache-dependency-path: companion/package-lock.json
 
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 9.0.x
-
       - name: Set up Arm GNU Toolchain
         uses: carlosperate/arm-none-eabi-gcc-action@v1.12.3
         with:

@@ -39,6 +39,7 @@ exports.default = async function afterPack(context) {
 
   fs.copyFileSync(path.join(repoDir, 'LICENSE'), path.join(context.appOutDir, 'LICENSE'));
   fs.copyFileSync(path.join(repoDir, 'NOTICE'), path.join(context.appOutDir, 'NOTICE'));
+  fs.copyFileSync(path.join(repoDir, 'lib', 'opus', 'COPYING'), path.join(context.appOutDir, 'OPUS-LICENSE.txt'));
   fs.writeFileSync(path.join(context.appOutDir, 'SOURCE.txt'), sourceNotice(repoDir), 'utf8');
 
   await rcedit(exePath, {

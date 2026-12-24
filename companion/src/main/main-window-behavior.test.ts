@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { companionIpcChannels } from './bridge-core';
 
 const mainSource = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
 
@@ -41,8 +42,9 @@ describe('main window behavior', () => {
     expect(closeMainWindow).toContain('mainWindowBusyTasks === 0');
     expect(closeMainWindow).toContain('!snapshot.bootloaderConfirmation');
     expect(extractFunction('createWindow')).toMatch(/window\.on\('close', \(event\) => \{\s*if \(!isQuitting\) \{\s*event\.preventDefault\(\);\s*closeMainWindow\(window\);/);
-    expect(mainSource).toContain("ipcMain.handle('window:hide', () => closeMainWindow(mainWindow));");
-    expect(mainSource).toContain("ipcMain.handle('bridge:setCloseButtonQuits'");
+    expect(companionIpcChannels()).toContain('window:hide');
+    expect(mainSource).toMatch(/"window:hide": \(\) => \{\s*if \(mainWindow && !mainWindow\.isDestroyed\(\)\) mainWindow\.close\(\);/);
+    expect(companionIpcChannels()).toContain('bridge:setCloseButtonQuits');
   });
 
   it('always shows the window even when placing it fails (#177)', () => {
@@ -68,7 +70,7 @@ describe('main window behavior', () => {
     expect(mainSource).toMatch(
       /app\.on\('second-instance', \(_event, argv\) => \{\s*if \(shouldShowWindowForSecondInstance\(argv\)\) \{\s*showWindowCentered\(\);/
     );
-    expect(mainSource).toContain("ipcMain.handle('bridge:setStartHiddenEnabled'");
+    expect(companionIpcChannels()).toContain('bridge:setStartHiddenEnabled');
   });
 
   it('creates the window on demand and releases it after it stays hidden', () => {

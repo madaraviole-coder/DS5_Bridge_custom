@@ -333,7 +333,8 @@ steps.
 | `src/wake_on_lan*.{h,cpp}` | Wake-on-LAN engine, flash store, and the CYW43 Wi-Fi adapter that sends the magic packet. |
 | `src/bootloader_*.{h,cpp}` | Controller-confirmed, HMAC-authorized entry into USB flashing mode. |
 | `companion/` | Electron companion app source, protocol parser, HID service, assets, and UI. |
-| `companion/native/AudioHelper/` | Windows audio helper used by the companion app for audio sessions, haptics mirroring, endpoint setup, and media integrations. |
+| `companion/native/bridge-device/` | Rust host for Windows device I/O, audio, process monitoring, firmware operations, and Wake-on-LAN. |
+| `companion/native/bridge-core/` | Rust Node-API addon for settings, profiles, bridge selection, and the local Mods API. |
 | `.github/workflows` | CI and release builds. |
 
 ## Development Notes
