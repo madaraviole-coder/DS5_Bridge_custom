@@ -1,6 +1,9 @@
 build
 build-*
 !tools/build-pico-universal-flash-nuke.ps1
+!/companion/scripts/build-bridge-core.mjs
+!/companion/scripts/build-main.mjs
+!/companion/scripts/build-installer.mjs
 artifacts
 .vscode
 .idea
